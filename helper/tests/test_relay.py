@@ -657,7 +657,37 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(steps[-1], "Listening")
         self.assertEqual(self.problems[-1], None)
         self.step(relay.BUDGET_EVERY_S)
-        self.assertEqual(len(asked), 2)  # asked once the budget allows
+        self.assertEqual(len(asked), 1)  # one request is back, but it's the spare: a routine clip leaves it
+        self.step(relay.BUDGET_EVERY_S)
+        self.assertEqual(len(asked), 2)  # asked once a request is left after it
+
+    def test_after_a_retry_listening_waits_until_the_spare_request_is_back(self):
+        asked = []
+        self.tracker.recognize = lambda sound: asked.append(self.now)
+        self.hear(0, 9)
+        self.step(0)
+        self.tracker.retry_soon()
+        self.step(2)  # the retry: asked at once, with the spare
+        while self.now < 80:
+            self.now = min(self.tracker.next_at, 80)
+            self.tracker.look()
+        self.assertEqual([round(t, 6) for t in asked], [0, 2, 40, 60, 80])  # (not 22: that would leave none spare)
+        self.assertGreaterEqual(self.tracker.budget.left, 1 - 1e-6)  # the spare is back, and stays
+        asked.clear()
+        self.tracker.retry_soon()
+        self.step(1)
+        self.assertEqual(asked, [81])  # so a second retry is answered at once too
+        self.assertEqual(self.problems[-1], None)
+
+    def test_a_song_ending_after_a_retry_is_asked_about_at_once(self):
+        self.hear(10, 9)
+        self.step(0)  # taken out
+        self.tracker.budget.left = 1.0  # one request there, no more
+        asked = []
+        self.tracker.recognize = lambda sound: asked.append(self.now)
+        self.tracker._set(None)  # the song is over
+        self.tracker.look()
+        self.assertEqual(asked, [self.now])  # no wait for a second request: this isn't a routine clip
 
 
 class TimingTests(unittest.TestCase):
@@ -676,6 +706,7 @@ class TimingTests(unittest.TestCase):
         self.heard.add(np.zeros(4 * RATE, np.float32))
         self.tracker.look()
         self.assertEqual(self.sent, [])  # no request on too little
+        self.assertEqual(self.tracker.budget.left, relay.BUDGET)  # and none counted
         self.heard.add(np.zeros(1 * RATE, np.float32))
         self.now += 1
         self.tracker.look()
@@ -688,7 +719,7 @@ class TimingTests(unittest.TestCase):
             self.heard.add(np.zeros(RATE // 2, np.float32))
             self.now += 0.5
             self.tracker.look()
-        # as soon as there are 5 s, then each 20 s: a song starting at any time is heard about 20 s in at most
+        # as soon as there are 5 s, then each 20 s: a song starting at any time is in a clip within 20 to 25 s
         self.assertEqual([when for when, _ in asked], [5.0, 25.0, 45.0, 65.0])
         self.assertEqual([at / RATE for _, at in asked[:2]], [0.0, 20.0])  # 5 s, a 15 s gap, the next 5 s
 
