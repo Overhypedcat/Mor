@@ -71,7 +71,7 @@ function renderFilter() {
   const row = Mor.rowText(true, f, tab.audio, Date.now());
   showStatus("filter", row.text, row.detail, row.problem ? "bad" : f.state === "filtering" ? "on" : "");
   const wait = Math.max(0, Math.ceil((f.retryAt - Date.now()) / 1000));
-  $("filter-retry").disabled = wait > 0 || !state.helper.connected;
+  $("filter-retry").disabled = wait > 0 || !state.helper.connected || Mor.fetching(f);
   $("filter-wait").textContent = wait > 0 ? `${wait} s` : "";
 }
 

@@ -186,6 +186,13 @@ const Mor = (() => {
     return { text: f.state === "filtering" ? "Removing song" : "Listening", problem: false, detail: null };
   }
 
+  // Whether the helper is getting a song's copy just now (the step it tells, relay.py). A retry then would only
+  // reach it once the copy is there, which is what the retry asks for: the retry buttons wait.
+  const FETCHING = ["Finding a copy", "Downloading", "Decoding", "Lining up"];
+  function fetching(filter) {
+    return Boolean(filter && !filter.problem && FETCHING.includes(filter.step));
+  }
+
   // Whether the helper on this PC is older than the extension (Firefox updates the extension by itself; the helper
   // comes with Mor's folder): '0.1.2' < '0.1.10'.
   function helperOutdated(helperVersion, extensionVersion) {
@@ -198,7 +205,7 @@ const Mor = (() => {
   }
 
   return { helperOutdated, isQuality, qualities, unlockedOnly, needsVpn, usherChannel, pageChannel, parseStatus, applyStatus,
-    toBase64, fromBase64, serverLabel, rowText, splitProblem, secondsLeft, SEP };
+    toBase64, fromBase64, serverLabel, rowText, splitProblem, secondsLeft, fetching, SEP };
 })();
 
 if (typeof module !== "undefined") module.exports = Mor;

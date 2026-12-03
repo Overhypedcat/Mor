@@ -679,15 +679,129 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(asked, [81])  # so a second retry is answered at once too
         self.assertEqual(self.problems[-1], None)
 
+    def asks_with_the_spare_spent(self):
+        """When Shazam is asked over 80 s, the spare request having gone right after the first ask."""
+        asked = []
+        recognize = self.tracker.recognize
+        self.tracker.recognize = lambda sound: (asked.append(self.now), recognize(sound))[1]
+        self.hear(10, 9)
+        self.step(0)
+        self.tracker.budget.left = 0.0
+        while self.now < 80:
+            self.now = min(self.tracker.next_at, 80)
+            self.tracker.look()
+        return [round(t, 6) for t in asked]
+
+    def test_asking_again_about_a_song_without_a_copy_leaves_the_spare_request(self):
+        self.library.ids = []
+        self.assertEqual(self.asks_with_the_spare_spent(), [0, 40, 60, 80])  # (not 20: that would leave none spare)
+        self.assertIsNone(self.tracker.playing)
+        self.assertGreaterEqual(self.tracker.budget.left, 1 - 1e-6)
+
+    def test_asking_again_while_youtube_cant_be_reached_leaves_the_spare_request(self):
+        def offline(song):
+            raise songs.Problem("YouTube couldn't be reached: offline")
+        self.library.candidates = offline
+        self.assertEqual(self.asks_with_the_spare_spent(), [0, 40, 60, 80])
+        self.assertGreaterEqual(self.tracker.budget.left, 1 - 1e-6)
+
+    def test_a_clip_waiting_for_the_budget_isnt_held_up_by_another_look_through_known_songs(self):
+        asked, looks = [], []
+        took = iter([3.0, 3.0, 2.0, 2.0, 2.0, 2.0])
+
+        def known():  # looking through the songs heard before takes a while, not the same each time
+            self.now += next(took)
+            looks.append(self.now)
+        self.tracker._known = known
+        self.tracker.recognize = lambda sound: asked.append(self.now)
+        self.hear(0, 9)
+        for _ in range(5):
+            self.now = max(self.now, self.tracker.next_at)
+            self.tracker.look()
+        # the clip due at 20 s found the budget a second short (its look was quicker than the one before): sent
+        # when that second was over, not after one more look through the known songs
+        self.assertEqual(asked, [3.0, 23.0])
+        self.assertEqual(looks, [3.0, 13.0, 22.0])
+
+    def test_known_songs_are_looked_for_every_ten_seconds_while_shazam_cant_be_asked(self):
+        looks = []
+
+        def known():  # (a look takes a while)
+            looks.append(self.now)
+            self.now += 2.0
+        self.tracker._known = known
+        self.tracker.recognize = lambda sound: None
+        self.hear(0, 9)
+        self.tracker.shazam_after = 120.0  # Shazam refused: not asked for two minutes
+        while self.now < 60:
+            self.now = max(self.now + 0.2, self.tracker.next_at)
+            self.tracker.look()
+        self.assertEqual([round(b - a) for a, b in zip(looks, looks[1:])], [relay.KNOWN_S] * (len(looks) - 1))
+        self.assertGreaterEqual(len(looks), 6)
+
+    def test_finding_a_copy_takes_back_what_was_told_of_the_song_before(self):
+        self.library.ids = []
+        self.hear(10, 9)
+        self.step(0)
+        self.assertEqual(self.problems[-1], "Not on YouTube | Artist - Song isn't on YouTube Music or YouTube")
+        self.recognized = Song("next", "Next", "Artist")
+        self.library.ids = ["right"]
+        steps = []
+        self.tracker.on_step = lambda text: steps.append((text, self.problems[-1]))
+        self.step(relay.UNUSABLE_S)
+        self.assertIn(("Finding a copy", None), steps)  # the retry buttons wait through these steps, by the step alone
+
+    def test_a_retry_pressed_while_the_copy_is_fetched_doesnt_throw_it_away(self):
+        asked = []
+        recognize = self.tracker.recognize
+        self.tracker.recognize = lambda sound: (asked.append(1), recognize(sound))[1]
+        fetch = self.library.fetch
+
+        def pressed(video_id):
+            self.tracker.retry_soon()  # (from the status server's thread, mid-download)
+            return fetch(video_id)
+        self.library.fetch = pressed
+        self.hear(10, 9)
+        self.step(0)
+        playing = self.tracker.playing
+        self.assertIsNotNone(playing)
+        self.step(1)
+        self.assertIs(self.tracker.playing, playing)  # the copy that lined up is kept
+        self.assertEqual((len(asked), self.tracker.round, self.tracker.avoid), (1, 0, None))
+
     def test_a_song_ending_after_a_retry_is_asked_about_at_once(self):
         self.hear(10, 9)
         self.step(0)  # taken out
         self.tracker.budget.left = 1.0  # one request there, no more
         asked = []
         self.tracker.recognize = lambda sound: asked.append(self.now)
+        self.tracker.routine = True  # (never so while a song is taken out: its end must not wait for two anyway)
         self.tracker._set(None)  # the song is over
         self.tracker.look()
         self.assertEqual(asked, [self.now])  # no wait for a second request: this isn't a routine clip
+
+
+class BudgetWaitTests(unittest.TestCase):
+    def test_the_wait_for_one_request_and_for_two(self):
+        now = [0.0]
+        budget = relay.Budget(lambda: now[0])
+        self.assertEqual((budget.wait(), budget.wait(2)), (0.0, 0.0))
+        budget.take()
+        self.assertEqual(budget.wait(), 0.0)
+        self.assertEqual(budget.wait(2), relay.BUDGET_EVERY_S)  # one is there: the second in a refill's time
+        now[0] = 5.0
+        self.assertEqual(budget.wait(2), relay.BUDGET_EVERY_S - 5)
+        budget.take()
+        self.assertEqual(budget.wait(), relay.BUDGET_EVERY_S - 5)
+        self.assertEqual(budget.wait(2), 2 * relay.BUDGET_EVERY_S - 5)
+        now[0] = 45.0
+        self.assertEqual((budget.wait(), budget.wait(2), budget.left), (0.0, 0.0, relay.BUDGET))  # never over its size
+        self.assertEqual(budget.wait(5), 0.0)  # more than it holds: all of it is all there is to wait for
+
+    def test_a_hair_short_is_rounding(self):
+        budget = relay.Budget(lambda: 0.0)
+        budget.left = 2 - 1e-9
+        self.assertEqual(budget.wait(2), 0.0)
 
 
 class TimingTests(unittest.TestCase):
@@ -719,7 +833,7 @@ class TimingTests(unittest.TestCase):
             self.heard.add(np.zeros(RATE // 2, np.float32))
             self.now += 0.5
             self.tracker.look()
-        # as soon as there are 5 s, then each 20 s: a song starting at any time is in a clip within 20 to 25 s
+        # as soon as there are 5 s, then each 20 s: a song is wholly in a clip 25 s after it starts at most
         self.assertEqual([when for when, _ in asked], [5.0, 25.0, 45.0, 65.0])
         self.assertEqual([at / RATE for _, at in asked[:2]], [0.0, 20.0])  # 5 s, a 15 s gap, the next 5 s
 

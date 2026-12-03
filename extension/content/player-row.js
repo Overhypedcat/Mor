@@ -109,7 +109,7 @@ const PlayerRow = (() => {
     update(model, now = Date.now()) {
       const { text, problem, detail } = Mor.rowText(model.on, model.filter, model.audio, now);
       const wait = retryWait(model.filter, now);
-      const canRetry = Boolean(model.running) && wait === 0;
+      const canRetry = Boolean(model.running) && wait === 0 && !Mor.fetching(model.filter);
       const key = model.on ? JSON.stringify([text, problem, detail, canRetry, wait]) : null;
       if (key === this.drawn) return;
       this.drawn = key;

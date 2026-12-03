@@ -49,9 +49,10 @@ LIMITED_MAX_S = 240
 # after this gap: with the clip, one ask each BUDGET_EVERY_S. Listening uses the budget as fast as it refills, for as
 # long as it takes (no rest, no easing off: with no music the filter is switched off). One request is kept spare
 # for a song's end, a song lost and the retry button: a routine clip (Tracker.routine) goes out only when one is
-# left after it, so once the spare was used (or another tab's filter shares the budget) the next clip waits for it
-# to be back, at most about 40 s after the clip before. A song starting at any time is in a clip within about 20 to
-# 25 s. (Until 2026-12-03: a 3 s gap, and after two answers without a song a minute's rest, which spent both on a
+# left after it, so once the spare was used the next clip waits for it to be back, at most about 40 s after the
+# clip before (with one tab filtering; tabs share the budget, and each then gets its clips less often). Asking
+# again about a song that can't be taken out, or after YouTube couldn't be reached, is routine too. A song is
+# wholly in a clip about 25 s after it starts at most (about 40 s after a retry). (Until 2026-12-03: a 3 s gap, and after two answers without a song a minute's rest, which spent both on a
 # quiet start and missed a song starting 15 s in for a minute.)
 LISTEN_GAP_S = BUDGET_EVERY_S - ASK_S
 JUMP = HOP  # the song's place moving by more than this: the cancellers start over there (keeping the shape)
@@ -167,7 +168,13 @@ class Tracker:
 
     def __init__(self, heard, library, on_state, on_problem, recognize=songs.recognize, load=songs.load,
                  clock=time.monotonic, on_ready=None, on_step=None, on_until=None):
-        self.heard, self.library, self.on_state, self.on_problem = heard, library, on_state, on_problem
+        self.heard, self.library, self.on_state = heard, library, on_state
+        self.told = None  # the problem told last (None: none is)
+
+        def tell(problem):
+            self.told = problem
+            on_problem(problem)
+        self.on_problem = tell
         self.on_ready = on_ready or (lambda seconds: None)  # hears the seconds until Shazam may be asked again
         # hears what it's doing just now, in a few words and never a song's name (status.py)
         self.on_step = on_step or (lambda text: None)
@@ -187,8 +194,10 @@ class Tracker:
         self.budget = Budget(clock)
         self.retry = None  # (song, tries left): a song named, to be tried again without asking Shazam
         self.ask_at = 0.0  # when Shazam is next asked while no song is taken out (the looks in between are local)
-        # Shazam's last answer was no song: the next clip is a routine one, sent only when a request is left after it
+        # the next clip is a routine one, sent only when a request is left after it: Shazam's last answer was no song,
+        # or a song that can't be taken out, or the song's copies couldn't be looked for
         self.routine = False
+        self.known_at = -math.inf  # when the songs heard before were last looked through
         self.mismatched = set()  # songs whose copies didn't line up once: a second time, they're given up on
         self.loaded = {}  # video id -> (sound, reduced), for a song that comes back
         self.asked_from = 0  # the stream sample the sound Shazam was last asked about began at
@@ -231,6 +240,8 @@ class Tracker:
             self._tell_ready()
             self._idle()
         except songs.Problem as problem:  # Shazam or YouTube couldn't be reached: the next look tries again
+            if not self.playing:
+                self.routine = True  # (and again, as long as it takes: those asks leave the spare request too)
             self.on_problem(status.problem(problem.short, str(problem)))
             self._idle()
         except Exception as error:  # never the stream's end, but always said
@@ -370,8 +381,12 @@ class Tracker:
         if not song and self.retry and not fresh:  # named before and not done with: tried again, no request
             song, left = self.retry
             self.retry = (song, left - 1) if left > 1 else None
-        if not song and not fresh:
+        # (not looked through again for a clip that was due at the last look and only waits for Shazam's budget: the
+        # look takes seconds, in which the clip would wait on, a look later each time)
+        looked = self.ask_at <= self.known_at and self.clock() - self.known_at < KNOWN_S
+        if not song and not fresh and not looked:
             song = self._known()  # a song heard before: told without asking Shazam
+            self.known_at = now  # (the look's start: the next one, KNOWN_S later, is a look again)
         if not song:
             wait = max(self._shazam_wait(2 if self.routine else 1), self.ask_at - now)
             if wait > 0:
@@ -393,9 +408,12 @@ class Tracker:
         if song.key in self.unusable:
             self.on_problem(self.unusable[song.key])
             self.ask_at = self.clock() + UNUSABLE_S  # still that song: Shazam needn't be asked again so soon
+            self.routine = True  # (asked on and on while it plays: those asks leave the spare request too)
             self._idle()
             return
         compared, failed = False, None
+        if self.told and not self.refused:
+            self.on_problem(None)  # what was told of another song, or of the try before, is over (Shazam's refusal isn't)
         self.on_step("Finding a copy")
         for video_id in self._copies(song):
             try:
@@ -418,6 +436,9 @@ class Tracker:
                     self.shifts[video_id] = at - said
                 self.library.remember(song, video_id)
                 self.avoid = None
+                # a retry pressed while this copy was being had asked for what's done now: acted on, it would throw
+                # the copy away and fetch another
+                self.retry_wanted = False
                 self._set(Playing(song, sound, reduced, at - start, video_id, self.round))
                 return
         if compared and song.key not in self.mismatched:  # once could be talking over it: tried again
@@ -441,6 +462,7 @@ class Tracker:
             self.unusable[song.key] = status.problem("Not on YouTube", f"{song} isn't on YouTube Music or YouTube")
         self.on_problem(self.unusable[song.key])
         self.ask_at = self.clock() + UNUSABLE_S
+        self.routine = True
         self._idle()
 
     def _known(self):

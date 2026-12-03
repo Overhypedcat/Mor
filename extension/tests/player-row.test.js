@@ -152,6 +152,21 @@ test("the retry button waits while Shazam can't be asked, and until the filter h
   assert.strictEqual(row.retry.disabled, true);
 });
 
+test("the retry button waits while a song's copy is being had", () => {
+  let retried = 0;
+  const row = new Row(() => { retried += 1; });
+  for (const step of ["Finding a copy", "Downloading", "Decoding", "Lining up"]) {
+    row.update({ on: true, filter: { ...filtering, state: "listening", step }, audio: null, running: true }, 1000);
+    assert.strictEqual(row.retry.disabled, true, step);
+    row.retry.fire("click");
+  }
+  assert.strictEqual(retried, 0);
+  for (const step of ["Listening", "Checking known songs", "Asking Shazam", "Removing song", "Retrying"]) {
+    row.update({ on: true, filter: { ...filtering, step }, audio: null, running: true }, 1000);
+    assert.strictEqual(row.retry.disabled, false, step);
+  }
+});
+
 test("hidden while the filter is off; problems in red", () => {
   const row = new Row();
   row.update({ on: false, filter: filtering, audio: null, running: false });

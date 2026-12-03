@@ -150,3 +150,15 @@ test("an older helper than the extension is noticed", () => {
   assert.strictEqual(Mor.helperOutdated("0.2.0", "0.1.9"), false);
   assert.strictEqual(Mor.helperOutdated(null, "0.1.3"), false); // not running yet: nothing to say
 });
+
+test("getting a song's copy is told by the step, unless something is wrong", () => {
+  for (const step of ["Finding a copy", "Downloading", "Decoding", "Lining up"]) {
+    assert.strictEqual(Mor.fetching({ step, problem: null }), true, step);
+  }
+  for (const step of ["Listening", "Checking known songs", "Asking Shazam", "Removing song", "Retrying", null]) {
+    assert.strictEqual(Mor.fetching({ step, problem: null }), false, String(step));
+  }
+  // (the helper gone mid-download: its last step stays, and the retry must not wait on it)
+  assert.strictEqual(Mor.fetching({ step: "Downloading", problem: "Helper stopped | Mor's helper ended" }), false);
+  assert.strictEqual(Mor.fetching(null), false);
+});
