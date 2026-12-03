@@ -4,7 +4,7 @@ LISTENING while no song is being taken out, FILTERING while one is. Anything tha
 quiet: PROBLEM with what happened (the filter carries on) and FINE once what failed works again; STEP with what it's
 doing just now (asking Shazam, getting a song, lining it up, taking it out); READY with the seconds until Shazam may
 be asked again (its budget), each time that changes; UNTIL with a countdown for what's shown (the step, or the
-problem): "until step 60" makes "Resting" count down from a minute. The extension can send a retry back: have the
+problem): "until step 6" makes "Retrying" count down from 6 s. The extension can send a retry back: have the
 filter forget the song it's on and ask Shazam afresh. Standard library only.
 
 Steps and problems are a few words, for the player's pill and the hub: never a song's name. A problem can carry the

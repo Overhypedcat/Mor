@@ -18,8 +18,7 @@ HEARD_S = 12  # seconds of the stream kept for recognizing and lining up
 MATCH_S = 8  # seconds of the stream a song's copy is first lined up with: sure of the place before taking it out
 FOLLOW_S = 4  # seconds checked against the song while it's taken out: short, so a song change shows quickly
 ASK_S = 5  # seconds Shazam hears, sent in one request: short, so a song is named soon after it starts (it was 10 s
-# from 2026-10-31 to 2026-11-20, for songs that start quietly; the second ask, LISTEN_GAP_S later, covers those)
-LISTEN_GAP_S = 3  # an answer without a song: Shazam is next asked about the ASK_S seconds that come after this gap
+# from 2026-10-31 to 2026-11-20, for songs that start quietly; the next ask, LISTEN_GAP_S later, covers those)
 CHECK_S = 4  # how often the song's place is checked while it's being taken out
 LOST = 6  # checks in a row (about 24 s) without finding the song where it should be: it has stopped
 SHAZAM_ON_MISSES = (2, 4)  # which of those checks ask Shazam what's playing, when the song can't be found anywhere
@@ -28,13 +27,6 @@ SHAZAM_ON_MISSES = (2, 4)  # which of those checks ask Shazam what's playing, wh
 # Everything else is worked out from the copy, without a request
 # until then it's still taken out: a moment of not hearing it well (a shout over it, a quiet part) is no reason to
 # let it through, and taking out a song that has stopped costs nothing (its volume goes to nothing)
-# while no song is being taken out, Shazam is asked again about new sound after a short gap (listen_wait), its
-# budget allowing (2 at once, then one each BUDGET_EVERY_S), so a song starting is named within seconds. No easing
-# off while nothing plays: with no music the filter is switched off. (Before 2026-10-31 it eased off, 6, 10, 15,
-# 20, 25 then 30 s.)
-NOTHING_RUN = 2  # answers in a row without a song (5 s, a 3 s gap, 5 s): no music now, so Shazam rests a while...
-NOTHING_REST_S = 60  # ...this long, instead of spending its budget on talking (songs heard before are still looked
-# for meanwhile, without a request; the retry button wakes it)
 NEXT_SONG_WAIT_S = 0  # once a song is over (or let go), this long before Shazam is asked what's next: at once, for
 # the next song to be named as soon as can be (it was 5 s until 2026-11-20, for the gap between songs)
 LISTEN_S = 6  # a song named but not taken out yet (no copy lined up, a download failed): tried again this soon
@@ -50,6 +42,13 @@ UNUSABLE_S = 20
 # So all of the filter's requests share one budget just under that (a refusal costs a minute and more)...
 BUDGET = 2  # requests at once
 BUDGET_EVERY_S = 20  # one more each this long: 3 a minute
+# While no song is being taken out, an answer without a song has Shazam next asked about the ASK_S seconds that come
+# after this gap: with the clip, one ask each BUDGET_EVERY_S. Listening uses the budget as fast as it refills, for as
+# long as it takes (no rest, no easing off: with no music the filter is switched off), and so keeps one request
+# spare for a song's end, a song lost and the retry button. A song starting is heard within about 20 s, whenever it
+# starts. (Until 2026-12-03: a 3 s gap, and after two answers without a song a minute's rest, which spent both on a
+# quiet start and missed a song starting 15 s in for a minute.)
+LISTEN_GAP_S = BUDGET_EVERY_S - ASK_S
 # ...and when it refuses anyway, it's left alone this long, doubling each time it still does, up to LIMITED_MAX_S
 LIMITED_S = 60
 LIMITED_MAX_S = 240
@@ -79,9 +78,9 @@ class Mono:
         return self.sound[:, part].mean(0, dtype=np.float32) / 32768.0
 
 
-def listen_wait(tries):
-    """Seconds from one ask to the next, after this many answers in a row without a song: a LISTEN_GAP_S gap, then
-    ASK_S seconds of new sound, however many came before (NOTHING_RUN of them have it rest instead)."""
+def listen_wait():
+    """Seconds from one ask to the next while no song is found: a LISTEN_GAP_S gap, then ASK_S seconds of new
+    sound, however many answers without a song came before."""
     return LISTEN_GAP_S + ASK_S
 
 
@@ -171,14 +170,12 @@ class Tracker:
         self.on_step = on_step or (lambda text: None)
         # hears a countdown for the step or the problem just told (status.STEP or PROBLEM, seconds)
         self.on_until = on_until or (lambda which, seconds: None)
-        self.resting = False  # no music for a while: Shazam rests until ask_at
         self.retry_wanted = False  # the app's retry button: handled at the next look (set from another thread)
         self.round = 0  # retries so far: each has the cancellers start afresh
         self.avoid = None  # (song key, video id) of a copy a retry gave up on: tried last, if no other lines up
         self.recognize, self.load, self.clock = recognize, load, clock
         self.playing = None
         self.misses = 0
-        self.tries = 0
         self.next_at = 0.0
         self.unusable = {}  # song key -> why it can't be taken out: not looked for again, told again
         self.limited = 0  # times in a row Shazam said there are too many requests
@@ -238,14 +235,10 @@ class Tracker:
             self._idle()
 
     def _idle(self):
-        """The step while nothing else is being done: following the song, or listening (resting, for how long)."""
+        """The step while nothing else is being done: following the song, or listening."""
         if self.playing:
             self.on_step(LOST_STEP if self.misses else REMOVING_STEP)
-        elif self.resting and self.ask_at > self.clock():
-            self.on_step("Resting")
-            self.on_until(status.STEP, self.ask_at - self.clock())
         else:
-            self.resting = False
             self.on_step(LISTENING_STEP)
 
     def _check(self):
@@ -380,20 +373,15 @@ class Tracker:
                 self.next_at = now + min(wait, KNOWN_S)  # meanwhile still looked for among the songs heard before
                 self._idle()
                 return
-            self.resting = False
             self._take()
-            self.ask_at = now + listen_wait(self.tries)
+            self.ask_at = now + listen_wait()
             self.next_at = min(self.next_at, self.ask_at)  # the next look: a local one, or Shazam's if sooner
             self.asked_from = sound_from
             self.on_step(ASKING_STEP)
             song = self.recognize(sound)
             self.limited = 0  # Shazam answered
         if not song:
-            self.tries += 1  # only an answer counts as a try: Shazam out of reach says nothing about the music
-            if self.tries % NOTHING_RUN == 0:
-                self.ask_at = self.clock() + NOTHING_REST_S
-                self.resting = True
-            self._idle()  # resting a minute, or listening for the next try
+            self._idle()  # listening for the next try
             self.on_problem(None)  # Shazam answered: whatever failed before works again
             return  # nothing Shazam knows playing: talking, or a song it hasn't got
         if song.key in self.unusable:
@@ -500,7 +488,7 @@ class Tracker:
     def _set(self, playing, wait=NEXT_SONG_WAIT_S):
         """The song being taken out now, or None; with None, Shazam is asked what's next after wait s."""
         had = self.playing is not None
-        self.playing, self.misses, self.tries, self.retry, self.resting = playing, 0, 0, None, False
+        self.playing, self.misses, self.retry = playing, 0, None
         # a song just over: the next one is asked about after a moment (none before: at once)
         self.ask_at = self.clock() + wait if had and not playing else 0.0
         self.next_at = self.clock() + (CHECK_S if playing else 0)

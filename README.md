@@ -17,7 +17,7 @@ Everything is controlled from Mor's button in the Firefox toolbar.
 - The song is taken out of the sound as it plays. The streamer's voice, the game and alerts stay.
 - The first seconds of each song are heard until it's recognized. Songs heard before are recognized again at once.
 - Twitch's player controls show what the filter is doing, next to Twitch's own buttons, in a few words as it happens:
-  "Listening", "Asking Shazam", "Downloading", "Lining up", "Removing song", "Resting 52 s". What went wrong shows
+  "Listening", "Asking Shazam", "Downloading", "Lining up", "Removing song". What went wrong shows
   in red; hover over it for the whole story.
 - A retry button beside that text looks for the song again when it isn't being removed.
 
@@ -56,7 +56,7 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
 
 1. The Twitch tab sends the stream's sound through an AudioWorklet (48 kHz) on its way to the speakers, and passes a
    copy of what it hears to the helper.
-2. Every few seconds the helper sends about 5 seconds of that sound to Shazam, which names the song. Songs heard
+2. Every 20 seconds, until a song is found, the helper sends about 5 seconds of that sound to Shazam, which names the song. Songs heard
    before are recognized on your PC from stored fingerprints, without asking Shazam.
 3. The helper finds the song's clean copy on YouTube Music (or YouTube), downloads it, and works out exactly where
    in the song the stream is.

@@ -1,5 +1,5 @@
 // What the music filter is doing, in Twitch's player controls, first among the buttons on the right: a retry button
-// and a few words ("Listening", "Asking Shazam", "Removing song", "Resting 52 s"; what went wrong in red, the whole
+// and a few words ("Listening", "Asking Shazam", "Removing song", "Retrying 5 s"; what went wrong in red, the whole
 // story in its tooltip), framed together in a thin capsule. It's part of Twitch's control bar, so it shows, hides and lays out with Twitch's own buttons. Only
 // while the filter is on for the channel: it's switched from Mor's hub.
 "use strict";

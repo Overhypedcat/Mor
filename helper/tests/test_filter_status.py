@@ -35,10 +35,10 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(self.lines, ["step Asking Shazam what's playing", "ready 12", "ready 0"])
 
     def test_countdowns(self):
-        self.server.step("Resting")
+        self.server.step("Retrying")
         self.server.until(status.STEP, 59.2)
         self.server.until(status.PROBLEM, -1)
-        self.assertEqual(self.lines, ["step Resting", "until step 60", "until problem 0"])
+        self.assertEqual(self.lines, ["step Retrying", "until step 60", "until problem 0"])
         self.assertEqual(status.parse("until step 60"), ("until", "step 60"))
         self.assertIsNone(status.parse("until later 60"))
         self.assertIsNone(status.parse("until step soon"))
