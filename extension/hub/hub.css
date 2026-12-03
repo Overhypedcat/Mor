@@ -126,3 +126,5 @@ h2 { font-size: 13px; font-weight: 650; margin: 0; }
 .guide li { margin-bottom: 6px; }
 .guide a { color: var(--accent-hover); }
 .guide .note { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+
+.version { margin: 10px 0 0; text-align: center; color: var(--muted); font-size: 12px; }

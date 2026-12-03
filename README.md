@@ -39,6 +39,7 @@ Mor's toolbar button opens its hub:
 - **1440p unlock**: on or off for all channels. When it's on, Mor checks each live stream as it starts and shows
   whether it's playing a locked quality through the VPN. Under **VPN servers** are the servers Mor tries, in order;
   **Add servers** opens a page to add `.conf` files.
+- Mor's version number, at the bottom.
 
 ### Alongside ad blockers
 

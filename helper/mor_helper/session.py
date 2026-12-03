@@ -114,6 +114,8 @@ class FilterSession:
     def stop(self):
         log.info("%s filter stopped", self.sid)
         self.stopped.set()
+        self.tracker.stopped = True  # its clips no longer wait for a turn among the tabs' (the budget is shared)
+        self.tracker.budget.leave(self.tracker)
 
     def hear(self, data):
         """Mono float32 samples from the tab, base64: every sample the tab's filter took in, in order."""

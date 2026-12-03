@@ -240,3 +240,5 @@ $("files").addEventListener("change", async () => {
   serversReply(browser.runtime.sendMessage({ type: "servers" }));
   setInterval(refresh, 500);
 })();
+
+$("version").textContent = Mor.versionLabel(browser.runtime.getManifest().version);

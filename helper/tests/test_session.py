@@ -36,6 +36,15 @@ class SessionTests(unittest.TestCase):
         np.testing.assert_array_equal(sound, [0, 1, 2, 3, 4])
         self.assertEqual(start, 0)
 
+    def test_a_stopped_filter_gives_up_its_turn_for_shazam(self):
+        budget = relay.Budget(lambda: 0.0)
+        session = FilterSession("t", self.sent.append, budget, library=object(), tracker_factory=FakeTracker)
+        budget.wait(2, who=session.tracker)  # its routine clip waits for its turn among the tabs
+        budget.wait(2, who="another tab")
+        session.stop()
+        self.assertEqual(list(budget.turns), ["another tab"])
+        self.assertTrue(session.tracker.stopped)
+
     def test_the_shared_budget_is_the_trackers(self):
         budget = relay.Budget(lambda: 0.0)
         session = FilterSession("t", self.sent.append, budget, library=object(), tracker_factory=FakeTracker)

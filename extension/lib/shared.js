@@ -186,6 +186,11 @@ const Mor = (() => {
     return { text: f.state === "filtering" ? "Removing song" : "Listening", problem: false, detail: null };
   }
 
+  // Which Mor this is, as the hub says it at its foot.
+  function versionLabel(version) {
+    return version ? `Version ${version}` : "";
+  }
+
   // Whether the helper is getting a song's copy just now (the step it tells, relay.py). A retry then would only
   // reach it once the copy is there, which is what the retry asks for: the retry buttons wait.
   const FETCHING = ["Finding a copy", "Downloading", "Decoding", "Lining up"];
@@ -205,7 +210,7 @@ const Mor = (() => {
   }
 
   return { helperOutdated, isQuality, qualities, unlockedOnly, needsVpn, usherChannel, pageChannel, parseStatus, applyStatus,
-    toBase64, fromBase64, serverLabel, rowText, splitProblem, secondsLeft, fetching, SEP };
+    toBase64, fromBase64, serverLabel, rowText, splitProblem, secondsLeft, fetching, versionLabel, SEP };
 })();
 
 if (typeof module !== "undefined") module.exports = Mor;

@@ -162,3 +162,8 @@ test("getting a song's copy is told by the step, unless something is wrong", () 
   assert.strictEqual(Mor.fetching({ step: "Downloading", problem: "Helper stopped | Mor's helper ended" }), false);
   assert.strictEqual(Mor.fetching(null), false);
 });
+
+test("the hub's foot says which Mor this is", () => {
+  assert.strictEqual(Mor.versionLabel("1.0.11"), "Version 1.0.11");
+  assert.strictEqual(Mor.versionLabel(undefined), "");
+});

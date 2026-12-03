@@ -705,23 +705,168 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(self.asks_with_the_spare_spent(), [0, 40, 60, 80])
         self.assertGreaterEqual(self.tracker.budget.left, 1 - 1e-6)
 
-    def test_a_clip_waiting_for_the_budget_isnt_held_up_by_another_look_through_known_songs(self):
-        asked, looks = [], []
-        took = iter([3.0, 3.0, 2.0, 2.0, 2.0, 2.0])
+    def slow_looks(self, took):
+        """Looking through the songs heard before takes a while, not the same each time: when the looks began."""
+        looks, took = [], iter(took)
 
-        def known():  # looking through the songs heard before takes a while, not the same each time
-            self.now += next(took)
+        def known():
             looks.append(self.now)
+            self.now += next(took)
         self.tracker._known = known
+        return looks
+
+    def test_clips_go_out_on_time_whatever_the_looks_through_known_songs_take(self):
+        import itertools
+        looks = self.slow_looks(itertools.cycle([3.0, 2.0, 2.4, 2.0, 2.5, 3.0]))
+        asked = []
         self.tracker.recognize = lambda sound: asked.append(self.now)
         self.hear(0, 9)
-        for _ in range(5):
+        while self.now < 200:
             self.now = max(self.now, self.tracker.next_at)
             self.tracker.look()
-        # the clip due at 20 s found the budget a second short (its look was quicker than the one before): sent
-        # when that second was over, not after one more look through the known songs
-        self.assertEqual(asked, [3.0, 23.0])
-        self.assertEqual(looks, [3.0, 13.0, 22.0])
+            self.assertGreaterEqual(self.tracker.budget.left, 1 - 1e-6)  # one request always spare
+        gaps = [round(b - a, 6) for a, b in zip(asked, asked[1:])]
+        self.assertEqual(asked[0], 3.0)  # the first: once its look is done
+        self.assertEqual(gaps, [relay.BUDGET_EVERY_S] * len(gaps))  # the look for a clip starts ahead of it
+        self.assertGreaterEqual(len(gaps), 9)
+        between = [round(b - a, 6) for a, b in zip(looks, looks[1:])]
+        # the songs heard before are looked for as often as ever (a look's start moves with how long the last took)
+        self.assertLessEqual(max(between), relay.KNOWN_S + 2)
+        self.assertLessEqual(len(looks), 2 * len(asked) + 1)  # and no more often: twice a clip
+        self.assertGreaterEqual(min(between), relay.KNOWN_S / 2)  # nor, with these, one right after another
+
+    def test_a_look_that_takes_longer_than_expected_has_its_clip_late_by_the_difference_only(self):
+        self.slow_looks([1.0, 1.0, 3.0, 3.0, 3.0, 3.0])
+        asked = []
+        self.tracker.recognize = lambda sound: asked.append(round(self.now, 6))
+        self.hear(0, 9)
+        while self.now < 50:
+            self.now = max(self.now, self.tracker.next_at)
+            self.tracker.look()
+        # the second clip's look began 1.25 s ahead and took 3 s; the third's began early enough again
+        self.assertEqual(asked, [1.0, 22.75, 42.75])
+
+    def other_tab(self):
+        """Another tab's tracker and what it asked when, on the same budget, hearing no music."""
+        asked = []
+        heard = relay.Heard()
+        heard.add(np.zeros(9 * RATE, np.float32))
+        tracker = relay.Tracker(heard, FakeLibrary([]), lambda state: None, lambda problem: None,
+                                recognize=lambda sound: asked.append(round(self.now, 6)), clock=lambda: self.now)
+        tracker.budget = self.tracker.budget
+        return tracker, asked
+
+    def test_two_tabs_take_turns_and_leave_the_spare_request(self):
+        mine = []
+        self.tracker.recognize = lambda sound: mine.append(round(self.now, 6))
+        self.hear(0, 9)
+        other, theirs = self.other_tab()
+        while self.now < 300:
+            self.now = max(self.now, min(self.tracker.next_at, other.next_at))
+            for tracker in (self.tracker, other):
+                if self.now >= tracker.next_at:
+                    tracker.look()
+            if self.now >= 40:
+                self.assertGreaterEqual(self.tracker.budget.left, 1 - 1e-6)
+        # each tab's first clip at once (the two there are), then a clip each 20 s, theirs in turn
+        self.assertEqual(mine[:4], [0, 40, 80, 120])
+        self.assertEqual(theirs[:4], [0, 60, 100, 140])
+        for asked in (mine, theirs):
+            self.assertEqual({round(b - a) for a, b in zip(asked[1:], asked[2:])}, {2 * relay.BUDGET_EVERY_S})
+
+    def test_a_tab_that_found_its_song_or_closed_gives_its_turn_up(self):
+        mine = []
+        self.tracker.recognize = lambda sound: mine.append(round(self.now, 6))
+        self.hear(0, 9)
+        other, theirs = self.other_tab()
+        self.tracker.look()
+        other.look()
+        budget = self.tracker.budget
+        self.step(relay.BUDGET_EVERY_S)  # mine is due and first in line...
+        other.look()  # ...the other's due too, behind it
+        self.assertEqual(list(budget.turns), [self.tracker, other])
+        self.tracker._set(None)  # (as when a song heard before is found and taken out, then over)
+        self.assertEqual(list(budget.turns), [other])
+        self.tracker.look()  # its first clip again (one request does), then in line behind the other
+        self.step(relay.BUDGET_EVERY_S)
+        self.assertEqual(list(budget.turns), [other, self.tracker])
+        other.shazam_after = self.now + 60  # Shazam refuses the other: it isn't waited for
+        other.next_at = self.now
+        other.look()
+        self.assertEqual(list(budget.turns), [self.tracker])
+        self.tracker.stopped = True  # this tab's filter ends, a look still under way
+        self.tracker.next_at = self.now
+        self.tracker.look()
+        self.assertEqual(list(budget.turns), [])
+        budget.turns["gone"] = self.now  # one never heard from again, whatever kept it
+        self.now += relay.TURN_KEPT_S + 1
+        self.assertEqual(budget.wait(2, who=other), 0.0)
+        self.assertEqual(list(budget.turns), [other])
+
+    def test_the_clip_is_the_latest_sound_though_the_look_before_it_took_a_while(self):
+        sent = []
+        self.tracker.recognize = lambda sound: sent.append(sound.copy())
+
+        def known():  # three more seconds of the stream come in meanwhile
+            self.now += 3.0
+            self.heard.add(np.full(3 * RATE, 0.5, np.float32))
+        self.tracker._known = known
+        self.heard.add(np.zeros(9 * RATE, np.float32))
+        self.tracker.look()
+        self.assertEqual(len(sent[0]), relay.ASK_S * RATE)
+        self.assertTrue((sent[0][-3 * RATE:] == 0.5).all())  # what came in during the look is in it
+        self.assertEqual(self.tracker.asked_from, (9 + 3 - relay.ASK_S) * RATE)
+
+    def test_a_retry_before_enough_is_heard_spends_no_request(self):
+        self.heard.add(np.zeros(2 * RATE, np.float32))
+        self.tracker.retry_soon()
+        self.tracker.look()
+        self.assertEqual(self.tracker.budget.left, relay.BUDGET)
+        self.assertEqual(self.problems, [])
+
+    def test_a_song_tried_enough_gets_its_tries_back_once_something_else_was_heard(self):
+        def offline(video_id):
+            raise songs.Problem("no connection")
+        self.library.fetch = offline
+        self.library.ids = ["right"]
+        self.hear(10, 9)
+        while self.now < 20:
+            self.now = max(self.now, min(self.tracker.next_at, 20))
+            self.tracker.look()
+        self.assertEqual(self.tracker.retry, (self.recognized, 0))  # tried enough, and Shazam named it again
+        song, self.recognized = self.recognized, None
+        self.step(relay.BUDGET_EVERY_S)  # no song now
+        self.assertIsNone(self.tracker.retry)
+        self.recognized = song
+        self.step(relay.BUDGET_EVERY_S)  # it's back: tried afresh
+        self.assertEqual(self.tracker.retry, (song, relay.RETRIES))
+
+    def test_a_download_that_keeps_failing_has_shazam_asked_again_so_another_song_is_noticed(self):
+        asked = []
+        recognize = self.tracker.recognize
+        self.tracker.recognize = lambda sound: (asked.append(round(self.now, 6)), recognize(sound))[1]
+        tried = []
+
+        def offline(video_id):
+            tried.append(round(self.now, 6))
+            raise songs.Problem("no connection")
+        self.library.fetch = offline
+        self.library.ids = ["right"]
+        steps = []
+        self.tracker.on_step = steps.append
+        self.hear(10, 9)
+        while self.now < 60:
+            self.now = max(self.now, min(self.tracker.next_at, 60))
+            self.tracker.look()
+        # tried at once and twice more without Shazam, then only when Shazam, asked at its usual time, names it again
+        self.assertEqual(tried, [0, 6, 12, 20, 40, 60])
+        self.assertEqual(asked, [0, 20, 40, 60])
+        self.assertEqual(steps[-1], "Listening")  # not "Retrying" on and on
+        self.assertGreaterEqual(self.tracker.budget.left, 1 - 1e-6)  # those asks leave the spare
+        self.recognized = Song("next", "Next", "Artist")  # another song starts
+        self.library.ids = []
+        self.step(relay.BUDGET_EVERY_S)
+        self.assertEqual(self.problems[-1], "Not on YouTube | Artist - Next isn't on YouTube Music or YouTube")
 
     def test_known_songs_are_looked_for_every_ten_seconds_while_shazam_cant_be_asked(self):
         looks = []
@@ -782,6 +927,59 @@ class TrackerTests(unittest.TestCase):
 
 
 class BudgetWaitTests(unittest.TestCase):
+    def test_taking_says_whether_there_was_one(self):
+        budget = relay.Budget(lambda: 0.0)
+        self.assertEqual([budget.take(), budget.take(), budget.take()], [True, True, False])
+        self.assertEqual(budget.left, 0.0)  # never under nothing
+        budget.left = 1.0
+        self.assertFalse(budget.take(need=2))  # a routine clip: only when one is left after it
+        self.assertTrue(budget.take(need=1))
+
+    def test_routine_clips_take_turns_in_the_order_they_came(self):
+        now = [0.0]
+        budget = relay.Budget(lambda: now[0])
+        self.assertEqual(budget.wait(2, who="a"), 0.0)
+        self.assertEqual(budget.wait(2, who="b"), relay.BUDGET_EVERY_S)  # behind a: after a's, one more refill
+        self.assertFalse(budget.take(2, who="b"))  # not its turn, though two are there
+        self.assertTrue(budget.take(2, who="a"))
+        self.assertEqual(budget.wait(2, who="b"), relay.BUDGET_EVERY_S)  # first now, waiting for the second request
+        self.assertEqual(budget.wait(2, who="a"), 2 * relay.BUDGET_EVERY_S)  # a again: behind b this time
+        self.assertEqual(budget.wait(1), 0.0)  # what isn't routine (a song's end, a retry) doesn't queue
+        now[0] = 20.0
+        self.assertTrue(budget.take(2, who="b"))
+        self.assertEqual(list(budget.turns), ["a"])
+
+    def test_one_that_left_or_went_quiet_isnt_waited_for(self):
+        now = [0.0]
+        budget = relay.Budget(lambda: now[0])
+        budget.wait(2, who="a")
+        budget.wait(2, who="b")
+        budget.wait(2, who="c")
+        budget.leave("a")
+        self.assertEqual(list(budget.turns), ["b", "c"])
+        now[0] = relay.TURN_KEPT_S + 1  # b wasn't heard from since
+        self.assertEqual(budget.wait(2, who="c"), 0.0)
+        self.assertEqual(list(budget.turns), ["c"])
+        self.assertFalse(budget.take(2, who="d"))  # (never asked for its turn)
+
+    def test_threads_never_take_more_than_there_is(self):
+        import threading
+        budget = relay.Budget(lambda: 0.0, size=5)
+        took, start = [], threading.Event()
+
+        def grab():
+            start.wait(5)
+            for _ in range(200):
+                if budget.take():
+                    took.append(1)
+        threads = [threading.Thread(target=grab) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        start.set()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual((len(took), budget.left), (5, 0.0))
+
     def test_the_wait_for_one_request_and_for_two(self):
         now = [0.0]
         budget = relay.Budget(lambda: now[0])

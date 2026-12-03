@@ -78,6 +78,17 @@ function load() {
     },
     documentElement: { append: (frame) => { frame.isConnected = true; } },
   };
+  // What the page started is done: no wait of its left, and a few turns after for what follows them (promises).
+  // Never a guess at how long that takes on a busy machine; given up on, loudly, after 2 s.
+  const waits = { count: 0 };
+  const settle = async () => {
+    const end = Date.now() + 2000;
+    for (let quiet = 0; quiet < 3;) {
+      await new Promise((r) => setTimeout(r, 2));
+      quiet = waits.count ? 0 : quiet + 1;
+      if (Date.now() > end) throw new Error("the page's waits never ended");
+    }
+  };
   const sandbox = {
     browser: {
       runtime: {
@@ -98,7 +109,8 @@ function load() {
     WeakMap, Date: Clock, Math, URL, Promise, Error, JSON, ArrayBuffer, Uint8Array, Int16Array, console,
     setInterval: (fn) => { intervals.push(fn); return 0; },
     rows,
-    setTimeout: (fn) => setTimeout(fn, 1), // (the wait for the sound's start, cut short)
+    // (the wait for the sound's start, cut short; counted, for settle below)
+    setTimeout: (fn) => { waits.count += 1; return setTimeout(() => { waits.count -= 1; fn(); }, 1); },
     getComputedStyle: () => ({ opacity: "0", visibility: "visible", position: "relative" }),
     atob: (s) => Buffer.from(s, "base64").toString("binary"),
     btoa: (s) => Buffer.from(s, "binary").toString("base64"),
@@ -118,11 +130,12 @@ function load() {
     sent, videos, sources, nodes, context, contexts, frames, page, video, sound, clock,
     row: () => { intervals[1](); return rows[0]; }, // the player's row, as last drawn
     starts: () => sent.filter((m) => m.type === "filter-start").length,
-    say: async (m) => { for (const fn of listeners) fn(m); await new Promise((r) => setTimeout(r, 5)); },
+    settle,
+    say: async (m) => { for (const fn of listeners) fn(m); await settle(); },
     click: async () => {
       sound.clicked = true;
       for (const fn of pageListeners.pointerdown || []) fn({});
-      await new Promise((r) => setTimeout(r, 5));
+      await settle();
     },
     problems: () => sent.filter((m) => m.type === "audio").map((m) => m.problem),
   };
@@ -198,7 +211,7 @@ test("the retry button tries the sound's start again at once; the hub's does too
   assert.strictEqual(t.row().model.running, true); // the button can be pressed while the sound hasn't started
   t.sound.can = true;
   t.row().onRetry(); // (well before the next try by itself)
-  await new Promise((r) => setTimeout(r, 5));
+  await t.settle();
   assert.strictEqual(t.starts(), 1);
   assert.ok(!t.sent.some((m) => m.type === "retry")); // nothing to look for afresh yet
 
