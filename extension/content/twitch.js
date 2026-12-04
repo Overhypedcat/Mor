@@ -38,6 +38,13 @@
 
   let ads = null; // the ad blocker's banner, as the background last said: {banner, until}
   let banner = null; // made when there's first something to show
+  let silenced = null; // the video whose sound Mor turned off for a covered ad: {video, byMor (it was on before)}
+  // the covered ad as last told, and where the player stood then: {told (the message's), cover (as counted on),
+  // video, start (its currentTime), lead, left}
+  let covering = null;
+  const COVER_MARGIN_MS = 2000; // the cover stays this long past the end it counts to (the newest segment isn't
+  // buffered yet when the time is counted)
+  const COVER_STALE_MS = 15000; // a cover with no end given, not told again for this long, is dropped
 
   function tell(message) {
     try { port.postMessage(message); } catch (error) { /* the background is reloading: it asks again */ }
@@ -343,13 +350,60 @@
     }));
   }
 
+  // and its cover over an ad that no copy could replace: black, the time left in the middle, the ad's sound off
   function showBanner() {
-    const text = AdBanner.textAt(ads, Date.now());
-    if (!text && !banner) return;
+    const now = Date.now();
+    const text = AdBanner.textAt(ads, now);
+    const told = ads ? ads.cover : null;
+    if (!text && !told && !covering && !banner && !silenced) return;
     if (!banner) banner = new AdBanner.Banner();
-    const v = text ? watchedVideo() : null;
+    const v = text || told || covering ? watchedVideo() : null;
     const container = v && (v.closest(".video-player__container") || v.parentElement);
-    banner.show(container, text, container ? headerReach(container) : 0);
+    // (each time it's told, the count starts again from where the player stands; told off, the count it has runs
+    // out by itself, so the ad it was counting is covered to its end: a cover with no end given goes at once)
+    if (told && v && (!covering || covering.told !== told || covering.video !== v)) {
+      covering = { told, cover: told, video: v, start: v.currentTime, lead: leadMs(v) };
+    } else if (!told && covering && covering.cover.endsInMs == null) {
+      covering = null;
+    }
+    let time = null;
+    // (only on the channel it's for: not on a video, a clip or another channel Twitch's page moved on to)
+    if (covering && v && covering.video === v && covering.cover.channel === channel) {
+      // (the player started again on this video, its time back near 0: counted on from what was left)
+      if (v.currentTime < covering.start && covering.left != null) {
+        covering = { ...covering, cover: { ...covering.cover, endsInMs: covering.left }, start: v.currentTime, lead: 0 };
+      }
+      const left = AdBanner.coverLeft(covering.cover, covering.lead, (v.currentTime - covering.start) * 1000);
+      covering.left = left;
+      if (left == null ? now - covering.cover.at < COVER_STALE_MS : left > -COVER_MARGIN_MS) time = AdBanner.coverText(left);
+    }
+    if (time == null && covering && (!told || covering.video !== v)) covering = null;
+    banner.cover(container, time);
+    silence(time != null ? v : null);
+    banner.show(container, time != null ? null : text, container ? headerReach(container) : 0);
+  }
+
+  // How far the player's picture is behind the newest video it has (ms): the ad's end reaches the screen this much
+  // later than the playlist.
+  function leadMs(video) {
+    const buffered = video.buffered;
+    if (!buffered || buffered.length === 0) return 0;
+    return Math.max(0, (buffered.end(buffered.length - 1) - video.currentTime) * 1000);
+  }
+
+  // The ad's sound off while it's covered, on again after (only if Mor turned it off: the viewer's own mute stays,
+  // and an unmute during the ad is the viewer's).
+  function silence(video) {
+    // (turned on by the viewer during the ad: theirs from then on, a mute after it too)
+    if (silenced && silenced.video === video && !video.muted) silenced.byMor = false;
+    if (silenced && silenced.video !== video) {
+      if (silenced.byMor) silenced.video.muted = false;
+      silenced = null;
+    }
+    if (video && !silenced) {
+      silenced = { video, byMor: !video.muted };
+      video.muted = true;
+    }
   }
 
   // How far down Twitch's own things at the player's top left reach from the player's top: its header (the

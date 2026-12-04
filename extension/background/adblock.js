@@ -19,7 +19,8 @@ const MorAdblock = (() => {
   // Android app. Purple AdBlock's measurements (docs/findings/2026-11-27-logged-in-backups.md, Firefox 161): at
   // prerolls, and joining a running break, the web types all had the ad, while site@android (full quality, with the
   // viewer's login) and picture-by-picture@android and autoplay (360p, without it) had none.
-  const PLAYER_TYPES = ["site@android", "site", "popout", "mobile_web", "embed", "picture-by-picture@android", "autoplay"];
+  const PLAYER_TYPES = ["site@android", "site@ios", "site", "popout", "mobile_web", "embed", "picture-by-picture@android",
+    "picture-by-picture@ios", "autoplay"];
   const FAILED_TYPE_RETRY_MS = 15000;
   const EMPTY_SEARCH_COOLDOWN_MS = 4000; // (user's choice, 2026-12-04: Twitch Morphed waits 10 s)
   // Twitch's player is started again once per break that an ad-free copy played in, and at most RESTARTS_KEPT times
@@ -53,6 +54,10 @@ const MorAdblock = (() => {
   const QUALITY_LEFT_MS = 6000; // how long a quality can go without a poll before it counts as left
   const MAX_PREVIEW_VARIANTS = 500;
   const CUT_WAITING = "Waiting for ad-free feed"; // the picture waits for an ad-free copy: the only state on the player
+  // An ad that plays (no ad-free copy at all) is covered on the player, its sound off, with the time it ends: the
+  // cover is told until the stream is this far past the ad's end (the player plays some seconds behind it).
+  const COVER_KEPT_MS = 20000;
+  const COVER_BACK_MS = 10000; // ...and ends with the last ad segment once the stream is this far past it
   const HELD_LABEL_MS = 5000; // the player's label goes this long after the last poll held (paused mid-break)
   const BANNER_MS = 15000; // the banner goes this long after the last poll that had an ad in it
   // A problem is shown this long after it last happened: one that goes on is said again with every poll or search,
@@ -124,6 +129,21 @@ const MorAdblock = (() => {
     const token = data && data.data && data.data.streamPlaybackAccessToken;
     if (!token || typeof token.value !== "string" || typeof token.signature !== "string") return null;
     return { value: token.value, signature: token.signature };
+  }
+
+  // What a token says of how Twitch sees its ask, for the log: logged in or not, and its ad flags. (Never the user's
+  // id, address or device: only whether there is one.)
+  function describeToken(value) {
+    let token;
+    try {
+      token = JSON.parse(value);
+    } catch (error) {
+      return "unreadable";
+    }
+    if (!token || typeof token !== "object") return "unreadable";
+    const flag = (name) => `${name} ${token[name] === undefined ? "-" : token[name]}`;
+    return [token.user_id ? "logged in" : "logged out", flag("show_ads"), flag("server_ads"), flag("hide_ads"),
+      flag("turbo"), flag("subscriber"), `as ${token.player_type || "?"}/${token.platform || "?"}`].join(", ");
   }
 
   // The player's own usher address with the token and signature swapped for another player type's.
@@ -386,6 +406,9 @@ const MorAdblock = (() => {
       this.banner = null; // {text, until}
       this.held = false; // the stream on screen's last poll held the ad back: its picture waits
       this.heldAt = 0;
+      // an ad playing on screen: {channel, end, newest, lastAd, at} (stream times of its end, the newest segment and
+      // the end of the last ad segment the player was given; at: when)
+      this.cover = null;
       this.bannerSession = null;
       this.problems = new Map(); // kind -> {detail, at}
       this.breaks = 0; // ad breaks blocked in the stream watched
@@ -422,7 +445,7 @@ const MorAdblock = (() => {
       const onPlayer = showing && this.held;
       return { activity: this.activity, problem, banner: showing ? this.banner.text : null,
         bannerUntil: showing ? (onPlayer ? Math.min(this.banner.until, this.heldAt + HELD_LABEL_MS) : this.banner.until) : 0,
-        onPlayer, breaks: this.breaks };
+        onPlayer, cover: this.coverStatus(), breaks: this.breaks };
     }
 
     report(kind, detail) {
@@ -458,6 +481,53 @@ const MorAdblock = (() => {
       if (this.activity === AD_PLAYED) return;
       this.activity = AD_PLAYED;
       this.changed();
+    }
+
+    // The cover for an ad that plays: {endsInMs (how much ad is left past the newest segment; null when its end
+    // can't be told), at (when that was so)}, or null.
+    coverStatus() {
+      if (!this.cover) return null;
+      const { channel, end, newest, at } = this.cover;
+      return { channel, endsInMs: end === H.UNKNOWN_TIME || newest === H.UNKNOWN_TIME ? null : end - newest, at };
+    }
+
+    // The player gets no more of the ad (a copy plays in its place, or the ad is held back): the cover ends with the
+    // ad it was given, which it plays a little longer.
+    endCoverAtGiven() {
+      if (!this.cover) return;
+      const end = this.cover.lastAd === H.UNKNOWN_TIME ? this.cover.newest : this.cover.lastAd;
+      if (end === H.UNKNOWN_TIME || end >= this.cover.end) return;
+      this.cover = { ...this.cover, end };
+      this.log("Ad cover ends with the ad already given to the player");
+      this.changed();
+    }
+
+    // Each poll of the stream on screen: an ad going to the player starts or moves the cover on; the stream's
+    // newest segment moves on with every poll, and the cover goes once the stream is well past the ad's end.
+    followCover(session, playlist, body, adGoesOut, now) {
+      const { end, newest, adEnd } = H.adTimes(playlist, body);
+      const before = this.cover;
+      if (adGoesOut) {
+        const kept = this.cover && this.cover.channel === session.channel ? this.cover : null;
+        this.cover = { channel: session.channel, end: Math.max(kept ? kept.end : H.UNKNOWN_TIME, end), newest,
+          lastAd: Math.max(kept ? kept.lastAd : H.UNKNOWN_TIME, adEnd), at: now };
+      } else if (this.cover) {
+        this.cover = { ...this.cover, newest, at: now };
+        // (the stream clearly back past the last ad segment: an announced end later than that was too long)
+        if (!H.hasAdSegments(playlist) && this.cover.lastAd !== H.UNKNOWN_TIME && newest !== H.UNKNOWN_TIME
+          && newest - this.cover.lastAd >= COVER_BACK_MS && this.cover.end > this.cover.lastAd) {
+          this.cover = { ...this.cover, end: this.cover.lastAd };
+        }
+        // (with no end given, the first poll without ad segments ends it)
+        const past = this.cover.end === H.UNKNOWN_TIME || newest === H.UNKNOWN_TIME ? !H.hasAdSegments(playlist)
+          : newest - this.cover.end >= COVER_KEPT_MS;
+        if (past) this.cover = null;
+      }
+      if (this.cover && !before) this.log(`Covering the ad on the player, its sound off (${this.cover.end === H.UNKNOWN_TIME
+        ? "its end not given" : `ends ${Math.round((this.cover.end - newest) / 1000)} s past the newest segment`})`);
+      if (before && !this.cover) this.log("Ad cover off");
+      // (told with every poll while it's on: the page counts afresh from where its player stands each time)
+      if (before || this.cover) this.changed();
     }
 
     // How it stands now, for a report: plain data (what a problem is read from afterwards).
@@ -657,6 +727,7 @@ const MorAdblock = (() => {
       // (what the hub says starts afresh for this stream)
       this.activity = WATCHING;
       this.banner = null;
+      this.cover = null;
       this.adPlayed = false; // (a break left before its end isn't this stream's)
       this.problems.clear();
       this.breaks = 0;
@@ -737,6 +808,7 @@ const MorAdblock = (() => {
         if (backup) {
           const label = qualityLabel(backup.resolution);
           if (loud) this.blocking(label, session);
+          if (loud) this.endCoverAtGiven();
           this.say(session, `Serving ${backup.playerType} ${backup.resolution} instead`, `${searchNote} on ${session.channel}`);
           session.copyServed = true; // (the player starts again when the break is over: restartPlayer)
           return stitcher.process(H.parseMedia(backup.playlist, backup.url), backup.playlist, `backup:${backup.playerType}`);
@@ -750,6 +822,7 @@ const MorAdblock = (() => {
           if (loud) {
             this.held = true;
             this.heldAt = now;
+            this.endCoverAtGiven();
           }
           if (loud) this.blocking(qualityLabel(null), session, CUT_WAITING);
           // (no search running: the hub says why the picture waits, until a copy is found or the break ends)
@@ -768,6 +841,7 @@ const MorAdblock = (() => {
         }
         quality.adPlayed = true;
         if (loud) this.adGotThrough(session, why);
+        if (loud) this.followCover(session, playlist, body, true, now);
         this.say(session, waiting ? "No ad-free stream yet, the ad plays meanwhile" : "No ad-free stream, the ad plays",
           `${searchNote} on ${session.channel}`);
         return stitcher.process(playlist, body, H.NATIVE, true);
@@ -775,6 +849,7 @@ const MorAdblock = (() => {
       // Ad markers can stay in the playlist a while after the ad itself, so the break follows the ad segments. It
       // ends after two clean polls in a row, so a single clean window (between two ads) doesn't end it and start
       // it again moments later.
+      if (loud && this.cover) this.followCover(session, playlist, body, false, now);
       if (quality.swappingAds) {
         // Still in this quality's break: stitched on until it's over, so the player's numbering carries on.
         const output = stitcher.process(playlist, body, H.NATIVE);
@@ -1228,8 +1303,15 @@ const MorAdblock = (() => {
     async fetchToken(channel, playerType, signal) {
       const headers = this.tokenHeaders();
       const response = await this.http.post(GQL_URL, headers, tokenRequestBody(channel, playerType), signal);
-      if (response.status < 200 || response.status >= 300) return null;
-      return parseToken(response.body);
+      // (what Twitch made of the ask: whether a copy could be free of ads is read from here)
+      const sent = Object.keys(headers).filter((name) => name !== "Client-ID" && name !== "Content-Type").join(", ");
+      if (response.status < 200 || response.status >= 300) {
+        this.log(`Token ${playerType} for ${channel} refused: ${response.status} (sent ${sent})`);
+        return null;
+      }
+      const token = parseToken(response.body);
+      this.log(`Token ${playerType} for ${channel}: ${token ? describeToken(token.value) : "none in the answer"} (sent ${sent})`);
+      return token;
     }
 
     async fetchMaster(session, playerType, signal) {
@@ -1278,7 +1360,7 @@ const MorAdblock = (() => {
 
   return { Blocker, Session, PLAYER_TYPES, PROBLEMS, BLOCKED_HOSTS, BANNER_MS, PROBLEM_KEPT_MS, WATCHING, AD_PLAYED,
     BREAK_OVER, isBlockedHost, isMasterPlaylist, isLiveMediaPlaylist, isPreview, tokenPlayerType, tokenRequestBody,
-    parseToken, usherUrl, qualityLabel, typeParts, tokenHeaders, PAGE_HEADERS };
+    parseToken, usherUrl, qualityLabel, typeParts, tokenHeaders, PAGE_HEADERS, describeToken };
 })();
 
 if (typeof module !== "undefined") module.exports = MorAdblock;

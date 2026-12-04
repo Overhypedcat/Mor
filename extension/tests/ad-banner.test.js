@@ -4,7 +4,9 @@ const test = require("node:test");
 const assert = require("node:assert");
 
 function fake(tag) {
+  const classes = new Set();
   const element = { tag, parentElement: null, children: [], attributes: {}, textContent: "", appends: 0,
+    classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name), contains: (name) => classes.has(name) },
     style: { set: {}, setProperty(name, value, priority) { this.set[name] = `${value} !${priority}`; } },
     attachShadow: () => fake("#shadow"),
     setAttribute(name, value) { element.attributes[name] = value; },
@@ -25,7 +27,7 @@ function fake(tag) {
   return element;
 }
 global.document = { createElement: fake };
-const { Banner, textAt } = require("../content/ad-banner.js");
+const { Banner, textAt, coverLeft, coverText } = require("../content/ad-banner.js");
 
 test("the banner's words last until their end, then nothing", () => {
   assert.strictEqual(textAt(null, 100), null);
@@ -75,4 +77,32 @@ test("the banner sits under Twitch's own header while that shows, and back at th
   assert.strictEqual(banner.label.style.set["--below"], "104px !undefined");
   banner.show(player, "Blocking ads");
   assert.strictEqual(banner.label.style.set["--below"], "0px !undefined");
+});
+
+test("the cover's time: the ad left past the newest segment, plus how far the picture was behind, less what it played", () => {
+  assert.strictEqual(coverLeft(null, 0, 0), null);
+  assert.strictEqual(coverLeft({ endsInMs: null }, 0, 0), null);
+  assert.strictEqual(coverLeft({ endsInMs: 24000 }, 3000, 4000), 23000);
+  assert.strictEqual(coverText(23000), "Ad ends in 0:23");
+  assert.strictEqual(coverText(61500), "Ad ends in 1:02");
+  assert.strictEqual(coverText(200), "Ad ends in 0:01", "never 0:00 while it is on");
+  assert.strictEqual(coverText(null), "Ad playing, waiting for it to end");
+});
+
+test("the cover blacks out the player with the time, hides the label, and comes off cleanly", () => {
+  const banner = new Banner();
+  const player = fake("player");
+  banner.show(player, "Waiting for ad-free feed");
+  banner.cover(player, "Ad ends in 0:23");
+  banner.show(player, null); // (the label is not shown under the cover)
+  assert.deepStrictEqual(player.children, [banner.host]);
+  assert.ok(banner.coverBox.classList.contains("on"));
+  assert.strictEqual(banner.time.textContent, "Ad ends in 0:23");
+  assert.strictEqual(banner.label.hidden, true);
+  banner.cover(player, "Ad ends in 0:23"); // every half second: nothing drawn again
+  assert.strictEqual(player.appends, 1);
+  banner.cover(player, null);
+  banner.show(player, null);
+  assert.ok(!banner.coverBox.classList.contains("on"));
+  assert.deepStrictEqual(player.children, [], "nothing left over the player");
 });

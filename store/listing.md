@@ -48,7 +48,7 @@ double-click Install Mor.cmd. Mor's toolbar button shows these steps when the he
 without it.
 
 **Heads-up**
-- When Twitch has no ad-free copy to give for a moment, the ad is cut out and the picture waits until one turns up or the break ends. Mor says why. When Twitch changes how it delivers ads,
+- When Twitch has no ad-free copy to give for a moment, the ad is cut out and the picture waits until one turns up or the break ends. Mor says why. If an ad comes at the very start of a stream with no ad-free copy, the player goes black with a countdown to the ad's end, its sound off. When Twitch changes how it delivers ads,
   some can get through until Mor is updated.
 - Some songs won't be removed: niche songs Shazam doesn't know, or versions YouTube doesn't have (remixes, sped-up or
   live versions). Mor says so when it happens.

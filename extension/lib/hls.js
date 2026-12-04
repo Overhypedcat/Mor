@@ -92,6 +92,41 @@ const MorHls = (() => {
     return false;
   }
 
+  // A segment's length in ms (its EXTINF), or 0.
+  function segmentMs(segment) {
+    const extinf = segment.tags.find((t) => t.startsWith("#EXTINF:"));
+    const seconds = extinf ? parseFloat(extinf.slice("#EXTINF:".length)) : NaN;
+    return Number.isFinite(seconds) ? Math.round(seconds * 1000) : 0;
+  }
+
+  // Where a playlist's stitched ads end, and where its newest segment ends, both as stream (program date) times in
+  // ms; UNKNOWN_TIME where it can't be told. The ads' end (end) is the latest of what the ads' own DATERANGEs
+  // announce and the end of the last ad segment listed (adEnd). A break of several ads: its first ad's DATERANGE
+  // (X-TV-TWITCH-AD-POD-POSITION="0") gives the whole break's length (X-TV-TWITCH-AD-POD-FILLED-DURATION, seconds);
+  // every ad's gives its own (DURATION).
+  function adTimes(playlist, text) {
+    let end = UNKNOWN_TIME;
+    for (const line of lines(text)) {
+      if (!line.startsWith("#EXT-X-DATERANGE") || !line.includes("stitched-ad")) continue;
+      const start = /START-DATE="([^"]+)"/.exec(line);
+      const at = start ? parseTime(start[1]) : UNKNOWN_TIME;
+      if (at === UNKNOWN_TIME) continue;
+      const length = /[,:]DURATION=([0-9.]+)/.exec(line);
+      if (length) end = Math.max(end, at + Math.round(parseFloat(length[1]) * 1000));
+      const pod = /X-TV-TWITCH-AD-POD-FILLED-DURATION="([0-9.]+)"/.exec(line);
+      if (pod && /X-TV-TWITCH-AD-POD-POSITION="0"/.test(line)) end = Math.max(end, at + Math.round(parseFloat(pod[1]) * 1000));
+    }
+    let newest = UNKNOWN_TIME;
+    let adEnd = UNKNOWN_TIME;
+    for (const segment of playlist.segments) {
+      if (segment.programDateTime === UNKNOWN_TIME) continue;
+      const segmentEnd = segment.programDateTime + segmentMs(segment);
+      newest = Math.max(newest, segmentEnd);
+      if (segment.ad) adEnd = Math.max(adEnd, segmentEnd);
+    }
+    return { end: Math.max(end, adEnd), newest, adEnd };
+  }
+
   // Twitch's trigger marker: every stream carries it, it isn't an ad.
   function isTriggerLine(line) {
     return line.includes('CLASS="twitch-trigger"') && !hasStitchedAdTags(line) && !line.includes("twitch-maf-ad");
@@ -674,7 +709,7 @@ const MorHls = (() => {
   return { UNKNOWN_TIME, NATIVE, HAND_BACK_MAX_WAITS, MAX_REMEMBERED_SEGMENTS, lines, attributes, urlKey, resolve,
     hasAdTags, hasStitchedAdTags, breakAhead, isTriggerLine, isAdTagLine, isPrefetchTag, isTrailerTag, withoutAdTags,
     suspiciousMarkers, hasAdWord, isAdSegmentUrl, isPlaceholderUrl, parseTime, parseMedia, hasAdSegments, hasAds,
-    parseMaster, variantByUrl, closestVariant, shifted, newestTime, Stitcher, fakeAd, FAKE_AD_MARKER };
+    parseMaster, variantByUrl, closestVariant, shifted, newestTime, Stitcher, fakeAd, FAKE_AD_MARKER, adTimes };
 })();
 
 if (typeof module !== "undefined") module.exports = MorHls;

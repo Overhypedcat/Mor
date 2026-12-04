@@ -30,6 +30,9 @@ FrankerFaceZ.
   frame while Mor looks again every few seconds; it plays on as soon as a copy turns up or the break ends. A small
   label at the top left of the player says "Waiting for ad-free feed" meanwhile, so the still picture isn't taken for a
   hang, and Mor's hub says why ("No ad-free copy").
+- When there is nothing to wait on either (an ad at the very start of a stream) and no copy is free of it, the
+  player is covered black with the time left in the middle ("Ad ends in 0:32"), and the ad's sound is off. Both
+  are undone by themselves when the ad is over; a sound you had muted yourself stays muted.
 - Twitch's banner and display ads on the page are refused.
 
 ### Music remover: take the songs out of a Twitch stream's sound
@@ -90,8 +93,8 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    names the next pieces of video. Twitch puts its ads into that playlist as pieces of video, marked as ads. The
    extension reads each of these answers before the player gets it (Firefox's `webRequest.filterResponseData`).
 2. A playlist without ads goes to the player as Twitch sent it.
-3. The extension asks Twitch for the same stream the way Twitch's other players do (Twitch's Android app first,
-   then the site's player, the pop-out player, the mobile site, the embedded player and the small 360p players) a few
+3. The extension asks Twitch for the same stream the way Twitch's other players do (Twitch's Android and iOS
+   apps first, then the site's player, the pop-out player, the mobile site, the embedded player and the small 360p players) a few
    seconds after a stream starts playing, so these copies are ready before a break: a copy asked for during a break
    comes with a break of its own. The asks carry what the page's own asks to Twitch carry (its client version, session and, when
    you're logged in, your login), as Twitch hands fewer ads to those. When ad pieces show up, the extension takes the
@@ -100,7 +103,9 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    plays on without a restart. Pieces of a moment it has already played are left out.
 5. If every copy has the ad for a moment, or Twitch refuses them, the ad's pieces are cut out and the player waits
    on what it has while the extension asks again every few seconds. Only when the player has nothing to wait on (an
-   ad at the very start of a stream) do the ad's pieces go to it as Twitch sent them.
+   ad at the very start of a stream) do the ad's pieces go to it as Twitch sent them; the page then covers the
+   player and turns its sound off until the ad's end, which Twitch's playlist gives (each ad's start and length),
+   counted from how far the picture plays behind the newest video it has.
 6. Two playlists in a row without ad pieces end the break: the player gets Twitch's own playlist again, shifted to
    the numbers it has reached. When an ad-free copy played, Twitch's player (not the page) is started again once, so
    its sound is in step with its picture.

@@ -1,5 +1,7 @@
-// The ad blocker's banner: a few words at the top left of the player ("Blocking ads (480p)") while an ad is being
-// kept out of the stream. It lies over the player without taking clicks, and its size follows the player's.
+// The ad blocker's banner: a few words at the top left of the player ("Waiting for ad-free feed") while the picture
+// waits for an ad-free copy; and its cover: black over the whole player, with the time left in the middle, while
+// an ad no copy could replace plays. It lies over the player without taking clicks, and its size follows the
+// player's.
 "use strict";
 
 const AdBanner = (() => {
@@ -9,11 +11,21 @@ const AdBanner = (() => {
       container-type: size; overflow: hidden;
     }
     :host([hidden]) { display: none; }
+    .cover {
+      position: absolute; inset: 0; background: #000; display: none;
+      align-items: center; justify-content: center;
+    }
+    .cover.on { display: flex; }
+    .time {
+      color: #fff; text-align: center; padding: 0 1em;
+      font: 500 clamp(13px, 2.6cqw, 34px)/1.3 Inter, "Roobert", "Helvetica Neue", Helvetica, Arial, sans-serif;
+      font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; user-select: none;
+    }
     .label {
       position: absolute; top: calc(var(--below, 0px) + clamp(6px, 1.2cqw, 14px)); left: clamp(6px, 1.2cqw, 14px);
       max-width: calc(100% - 2 * clamp(6px, 1.2cqw, 14px)); box-sizing: border-box;
       padding: 0.3em 0.75em; border-radius: 0.75em; background: rgba(0, 0, 0, 0.86); color: #fff;
-      font: 500 clamp(10px, 0.95cqw, 13px)/1.35 Inter, "Roobert", "Helvetica Neue", Helvetica, Arial, sans-serif;
+      font: 500 clamp(12px, 1.15cqw, 16px)/1.35 Inter, "Roobert", "Helvetica Neue", Helvetica, Arial, sans-serif;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
       -webkit-font-smoothing: antialiased; user-select: none;
     }
@@ -22,6 +34,22 @@ const AdBanner = (() => {
   // What the banner says now: the words the background sent, until their end (no playlist with an ad since).
   function textAt(ads, now) {
     return ads && ads.banner && now < ads.until ? ads.banner : null;
+  }
+
+  // How much of the ad is left on screen (ms), or null when it can't be told; <= 0 when it's over on screen.
+  // cover: {endsInMs: the ad left past the stream's newest segment}; lead: how far the player's picture was behind
+  // the newest video it had when the cover was told (ms); played: how much the picture has played since (ms). (The
+  // player's own progress, not the clock: paused, stalled or playing out a held-back ad, the time stands with it.)
+  function coverLeft(cover, lead, played) {
+    if (!cover || cover.endsInMs == null) return null;
+    return cover.endsInMs + lead - played;
+  }
+
+  // The cover's words: "Ad ends in 0:32", or, with its end not given, that it waits for it.
+  function coverText(left) {
+    if (left == null) return "Ad playing, waiting for it to end";
+    const seconds = Math.max(1, Math.ceil(left / 1000));
+    return `Ad ends in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   }
 
   class Banner {
@@ -41,18 +69,47 @@ const AdBanner = (() => {
       this.label = document.createElement("div");
       this.label.className = "label";
       this.label.setAttribute("role", "status");
-      root.append(style, this.label);
+      this.coverBox = document.createElement("div");
+      this.coverBox.className = "cover";
+      this.time = document.createElement("div");
+      this.time.className = "time";
+      this.time.setAttribute("role", "timer");
+      this.coverBox.append(this.time);
+      root.append(style, this.coverBox, this.label);
       this.drawn = null;
+      this.timeDrawn = null;
+    }
+
+    // Covers the player black with the time left in the middle (time: its words), or takes the cover off (null).
+    // The label stays hidden meanwhile.
+    cover(container, time) {
+      if (!container || time == null) {
+        if (this.coverBox.classList.contains("on")) this.coverBox.classList.remove("on");
+        this.label.hidden = false;
+        if (this.timeDrawn !== null) this.timeDrawn = null;
+        if (!this.drawn) this.remove();
+        return;
+      }
+      if (this.host.parentElement !== container) container.append(this.host);
+      this.coverBox.classList.add("on");
+      this.label.hidden = true;
+      if (time !== this.timeDrawn) {
+        this.timeDrawn = time;
+        this.time.textContent = time;
+      }
     }
 
     // Shows text over the player (container: the element the video fills), or takes the banner away (null).
     // below: how far down from the player's top Twitch's own header reaches now (px), which the banner stays under.
     show(container, text, below = 0) {
       if (!container || !text) {
-        this.remove();
+        this.drawn = null;
+        this.label.textContent = "";
+        if (this.timeDrawn === null) this.remove();
         return;
       }
       if (this.host.parentElement !== container) container.append(this.host);
+      this.label.hidden = this.timeDrawn !== null;
       if (below !== this.below) {
         this.below = below;
         this.label.style.setProperty("--below", `${below}px`);
@@ -66,10 +123,12 @@ const AdBanner = (() => {
     remove() {
       if (this.host.parentElement) this.host.remove();
       this.drawn = null;
+      this.timeDrawn = null;
+      this.coverBox.classList.remove("on");
     }
   }
 
-  return { Banner, textAt };
+  return { Banner, textAt, coverLeft, coverText };
 })();
 
 if (typeof module !== "undefined") module.exports = AdBanner;

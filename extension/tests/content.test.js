@@ -123,8 +123,12 @@ function load() {
   // the player's row needs a real page; here it's a stand-in that draws nothing
   vm.runInContext("var PlayerRow = { Row: class { constructor(onRetry) { this.onRetry = onRetry; rows.push(this); } "
     + "place() {} remove() {} update(model) { this.model = model; } } };", sandbox);
-  vm.runInContext("var AdBanner = { textAt: (ads, now) => (ads && ads.banner && now < ads.until ? ads.banner : null), "
-    + "Banner: class { constructor() { banners.push(this); } show(container, text, below) { this.container = container; this.text = text; this.below = below; } } };", sandbox);
+  // the banner draws nothing here: what it was told is kept (its time and words are ad-banner.js's own, tested there)
+  sandbox.RealAdBanner = require("../content/ad-banner.js");
+  vm.runInContext("var AdBanner = { textAt: RealAdBanner.textAt, coverLeft: RealAdBanner.coverLeft, coverText: RealAdBanner.coverText, "
+    + "Banner: class { constructor() { banners.push(this); this.time = null; } "
+    + "show(container, text, below) { this.container = container; this.text = text; this.below = below; } "
+    + "cover(container, time) { this.coverOn = container; this.time = time; } } };", sandbox);
   // starting Twitch's player again (content/player-restart.js, tested on its own): what it was asked
   vm.runInContext("var restarted = []; var MorPlayerRestart = { restart: (video, page) => { restarted.push(video); "
     + "return video ? { ok: true, how: 'setSrc' } : { ok: false, why: 'no stream is playing on the page' }; } };", sandbox);
@@ -135,8 +139,9 @@ function load() {
     const within = { header: null, notice: null,
       querySelector: (selector) => (selector === ".top-bar" ? within.header : selector === ".disclosure-card" ? within.notice : within),
       getAttribute: () => (id === "preview" ? "frontpage" : "site"), getBoundingClientRect: () => ({ top: 10 }) };
-    return { id, paused: false, readyState: 4, getBoundingClientRect: () => ({ width: size, height: size / 2 }),
-      closest: () => within };
+    return { id, paused: false, readyState: 4, muted: false, currentTime: 100,
+      buffered: { length: 1, end: () => 103 }, // (the picture 3 s behind the newest video it has)
+      getBoundingClientRect: () => ({ width: size, height: size / 2 }), closest: () => within };
   };
   return {
     sent, videos, sources, nodes, context, contexts, frames, page, video, sound, clock, banners, intervals,
@@ -379,4 +384,125 @@ test("the ad blocker's ask to start Twitch's player again goes to the stream bei
   assert.strictEqual(t.restarted()[0].id, "main");
   assert.deepStrictEqual(JSON.parse(JSON.stringify(t.sent.filter((m) => m.type === "player-restart"))),
     [{ type: "player-restart", ok: true, why: null, how: "setSrc" }]);
+});
+
+test("an ad no copy could replace is covered black with its time left, its sound off, and both undone after", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  assert.strictEqual(t.banners[0].coverOn, stream.closest());
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27", "24 s past the newest video, the picture 3 s behind it");
+  assert.strictEqual(t.banners[0].text, null, "no label under the cover");
+  assert.strictEqual(stream.muted, true);
+  stream.currentTime = 126; // 26 s played
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:01");
+  stream.currentTime = 128.5; // over on screen, but the newest video isn't buffered yet when counted: kept 2 s more
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:01");
+  stream.currentTime = 131.5; // the cover comes off and the sound comes back by itself
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null);
+  assert.strictEqual(stream.muted, false);
+});
+
+test("the viewer's own mute stays after a covered ad, and an unmute during it is the viewer's", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  stream.muted = true; // muted by the viewer before the ad
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: null });
+  stream.currentTime = 132; // that ad over on screen
+  t.intervals[2]();
+  assert.strictEqual(stream.muted, true);
+  stream.muted = false;
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  assert.strictEqual(stream.muted, true);
+  stream.muted = false; // the viewer turns it on during the ad
+  t.intervals[2]();
+  assert.strictEqual(stream.muted, false, "not turned off again");
+  await t.say({ type: "ads", banner: null, until: 0, cover: null });
+  assert.strictEqual(stream.muted, false);
+});
+
+test("a covered ad's time stands while the player is paused, and the cover is only on the channel it's for", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
+  stream.paused = true;
+  t.clock.ahead = 60000; // a minute paused (or stalled, or playing out what it has while nothing new comes)
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
+  stream.paused = false;
+  stream.currentTime = 110; // 10 s played on
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:17");
+  t.page.href = "https://www.twitch.tv/videos/123"; // Twitch's page moved on to a video, the cover not told off yet
+  t.intervals[1](); // (the page's channel is read again)
+  t.intervals[0]();
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null);
+  assert.strictEqual(stream.muted, false);
+});
+
+test("a mute the viewer makes after turning the sound on during a covered ad stays theirs", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  stream.muted = false; // on during the ad
+  t.intervals[2]();
+  stream.muted = true; // and off again, by the viewer
+  t.intervals[2]();
+  await t.say({ type: "ads", banner: null, until: 0, cover: null });
+  assert.strictEqual(stream.muted, true);
+});
+
+test("a cover with no end given goes by itself when it isn't told again", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: null, at: Date.now() } });
+  assert.strictEqual(t.banners[0].time, "Ad playing, waiting for it to end");
+  t.clock.ahead = 16000;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null);
+  assert.strictEqual(stream.muted, false);
+});
+
+test("a covered ad told off early (a long pause) stays covered until its own count ends", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: null });
+  stream.currentTime = 110;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:17");
+  assert.strictEqual(stream.muted, true);
+  stream.currentTime = 132;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null);
+  assert.strictEqual(stream.muted, false);
+});
+
+test("a covered ad's player starting again on the same video counts on from what was left, not from its old time", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  stream.currentTime = 110;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:17");
+  stream.currentTime = 0.5; // the player started again
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:17");
+  stream.currentTime = 20;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null, "over: not hours of cover");
+  assert.strictEqual(stream.muted, false);
 });

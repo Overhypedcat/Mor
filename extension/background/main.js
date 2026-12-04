@@ -835,7 +835,8 @@ function tellAds(tabId) {
   const status = blocker ? blocker.status() : null;
   try {
     const shown = status && status.onPlayer;
-    tab.port.postMessage({ type: "ads", banner: shown ? status.banner : null, until: shown ? status.bannerUntil : 0 });
+    tab.port.postMessage({ type: "ads", banner: shown ? status.banner : null, until: shown ? status.bannerUntil : 0,
+      cover: status ? status.cover : null });
   } catch (error) { /* the page is going away */ }
 }
 
