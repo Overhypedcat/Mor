@@ -401,7 +401,8 @@ const MorHls = (() => {
     // After a stitched stretch the player's numbering goes on where it was: Twitch's numbers are shifted by what
     // the stitching left them apart (never a jump, which the player would answer by playing segments again,
     // skipping them, or waiting). Its segments are remembered, so a break that comes later carries on from them.
-    passThrough(playlist, text) {
+    // keepAdTags: an ad in it is going to the player as Twitch sent it (no ad-free stream to be had).
+    passThrough(playlist, text, keepAdTags = false) {
       if (!this.rewriting && (this.sequenceOffset !== this.numbering.sequenceOffset
           || this.discontinuityOffset !== this.numbering.discontinuityOffset)) {
         // Another quality's break moved the stream's numbers: this one follows them from here.
@@ -433,7 +434,7 @@ const MorHls = (() => {
         this.forgetOldSegments();
         this.dropDiscontinuitiesBefore(this.nextSequence - MAX_REMEMBERED_SEGMENTS);
       }
-      let out = withoutAdTags(text, breakAhead(text, newestTime(playlist)));
+      let out = keepAdTags ? text : withoutAdTags(text, breakAhead(text, newestTime(playlist)));
       if (this.sequenceOffset !== 0 || this.discontinuityOffset !== 0) {
         out = shifted(out, this.sequenceOffset, this.discontinuityOffset);
       }
@@ -464,10 +465,15 @@ const MorHls = (() => {
     }
 
     // source: NATIVE for Twitch's own playlist, else a name for the ad-free one it came from.
-    process(playlist, text, source) {
+    // keepAds: the ad's segments stay (nothing ad-free to play in their place; a player given no segments at all
+    // asks without end and gives the stream up): Twitch's playlist as it is, or, mid-stitch, with the ad's
+    // segments numbered on like the rest.
+    process(playlist, text, source, keepAds = false) {
       if (this.nextSequence === null) this.start(playlist);
       const adSegments = hasAdSegments(playlist);
-      if (!this.rewriting && source === NATIVE && !adSegments) return this.passThrough(playlist, text);
+      if (!this.rewriting && source === NATIVE && (!adSegments || keepAds)) {
+        return this.passThrough(playlist, text, adSegments);
+      }
       if (adSegments) this.handBackWaits = 0; // (a new break: the wait to hand back starts again)
       this.rewriting = true;
       let sourceChanged = this.lastSource !== null && this.lastSource !== source;
@@ -478,7 +484,7 @@ const MorHls = (() => {
       for (let i = 0; i < count; i++) {
         const segment = playlist.segments[i];
         reachedLastSegment = false;
-        if (segment.ad) {
+        if (segment.ad && !keepAds) {
           if (!this.seenAdUris.has(segment.uri)) {
             this.seenAdUris.add(segment.uri);
             this.pendingDiscontinuity = true;
@@ -527,7 +533,7 @@ const MorHls = (() => {
       if (window.length === 0) {
         // Nothing new to play yet: the last playlist again, so the player keeps waiting. Only polls where live
         // content was held back by the time check count, not polls of nothing but ads.
-        if (playlist.segments.some((s) => !s.ad)) this.emptyPolls++;
+        if (playlist.segments.some((s) => keepAds || !s.ad)) this.emptyPolls++;
         if (this.lastOutput !== null) return this.lastOutput;
         return this.render(playlist, window, windowSequences, false);
       }
@@ -538,6 +544,12 @@ const MorHls = (() => {
       const keepPrefetch = !adSegments && reachedLastSegment && !breakAhead(text, newestTime(playlist));
       this.lastOutput = this.render(playlist, window, windowSequences, keepPrefetch);
       return this.lastOutput;
+    }
+
+    // Whether an ad in playlist can be held back now without the player being left with nothing to play: it
+    // has had a playlist from here before (which is served again), or this one has segments besides the ad's.
+    canHoldBack(playlist) {
+      return this.lastOutput !== null || playlist.segments.some((s) => !s.ad);
     }
 
     // A quality's first playlist: numbered as the stream's other qualities are now.

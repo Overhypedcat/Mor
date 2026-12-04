@@ -125,6 +125,9 @@ function load() {
     + "place() {} remove() {} update(model) { this.model = model; } } };", sandbox);
   vm.runInContext("var AdBanner = { textAt: (ads, now) => (ads && ads.banner && now < ads.until ? ads.banner : null), "
     + "Banner: class { constructor() { banners.push(this); } show(container, text, below) { this.container = container; this.text = text; this.below = below; } } };", sandbox);
+  // starting Twitch's player again (content/player-restart.js, tested on its own): what it was asked
+  vm.runInContext("var restarted = []; var MorPlayerRestart = { restart: (video, page) => { restarted.push(video); "
+    + "return video ? { ok: true, how: 'setSrc' } : { ok: false, why: 'no stream is playing on the page' }; } };", sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../content/twitch.js"), "utf8"), sandbox);
   const video = (id, size = 1000) => {
     // Twitch's player around it, its controls, their right group; header: Twitch's own header over the player
@@ -145,6 +148,7 @@ function load() {
       await settle();
     },
     problems: () => sent.filter((m) => m.type === "audio").map((m) => m.problem),
+    restarted: () => sandbox.restarted,
   };
 }
 
@@ -354,4 +358,14 @@ test("the ad blocker's banner shows on the player while an ad is blocked, and go
   await t.say({ type: "ads", banner: null, until: 0 }); // the break is over
   assert.strictEqual(t.banners[0].text, null);
   assert.strictEqual(t.banners.length, 1);
+});
+
+test("the ad blocker's ask to start Twitch's player again goes to the stream being watched, and is answered", async () => {
+  const t = load();
+  t.videos.push(t.video("preview", 300), t.video("main", 1000));
+  await t.say({ type: "restart-player" });
+  assert.strictEqual(t.restarted().length, 1);
+  assert.strictEqual(t.restarted()[0].id, "main");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.sent.filter((m) => m.type === "player-restart"))),
+    [{ type: "player-restart", ok: true, why: null, how: "setSrc" }]);
 });

@@ -11,11 +11,20 @@
 const MorAdblock = (() => {
   const H = typeof MorHls !== "undefined" ? MorHls : require("../lib/hls.js");
   const { urlKey } = H;
+  // Why an ad played when the search for an ad-free stream threw.
+  const failedSearch = (error) => `the search for an ad-free stream failed: ${error && error.message ? error.message : error}`;
 
   // Preference order: the types with the source quality first, then the 360p autoplay stream as the last resort.
   const PLAYER_TYPES = ["site", "popout", "mobile_web", "embed", "autoplay"];
   const FAILED_TYPE_RETRY_MS = 15000;
   const EMPTY_SEARCH_COOLDOWN_MS = 10000;
+  // Twitch's player is started again once per break that an ad-free copy played in, and at most RESTARTS_KEPT times
+  // in RESTARTS_WINDOW_MS (a restart Twitch answered with an ad of its own can't lead to restart after restart).
+  const RESTARTS_KEPT = 3;
+  const RESTARTS_WINDOW_MS = 10 * 60 * 1000;
+  // A restart that didn't happen is tried again after these waits, then every last one, until it does or a new
+  // stream starts.
+  const RESTART_RETRY_MS = [2000, 4000, 8000, 16000, 32000, 60000];
   const SEARCH_BUDGET_MS = 8000; // how long a search may run; the player doesn't wait for all of it
   // How long a playlist poll waits for a search. Segments are 2 seconds long, so a longer wait starves the player;
   // the poll cuts the ad out instead and the next one uses what was found.
@@ -50,13 +59,19 @@ const MorAdblock = (() => {
   // What can go wrong: a few words, then the whole story (lib/shared.js splitProblem).
   const PROBLEMS = {
     markers: ["Needs an update", "Twitch marks ads in a way Mor doesn't know yet, ads may play"],
-    backups: ["No ad-free stream", "Twitch refused the ad-free streams or the network failed, the ads are cut out instead"],
+    backups: ["Ad not blocked", "No ad-free copy of the stream could be had, so the ad played"],
     failed: ["Ad blocker failed", "A playlist couldn't be worked on, ads may play"],
     playlist: ["Needs an update", "A live stream's playlist Mor doesn't know, ads may play"],
+    restarts: ["Sound may lag", "Twitch's player wasn't started again after this ad break, so its sound may be out of step with the picture; loading the page again puts it back"],
+    restart: ["Sound may lag", "Twitch's player couldn't be started again after the ad break, so its sound may be out of step with the picture; loading the page again puts it back"],
   };
 
+  // Problems that stay until their cause is gone, not PROBLEM_KEPT_MS: the player out of step goes on until it
+  // starts again (restarted, newStream).
+  const LASTING = ["restart", "restarts"];
+
   const WATCHING = "No ads so far";
-  const CUTTING = "Blocking ads";
+  const AD_PLAYED = "An ad played";
   const BREAK_OVER = "Ad break over";
   const BREAK_LEFT = "Stopped during an ad break"; // no playlist asked for any more: paused, or the stream left
 
@@ -212,6 +227,8 @@ const MorAdblock = (() => {
       this.backupMasters = new Map(); // player type -> its list of qualities, reused until it turns out stale
       this.backupResults = new Map(); // quality -> the ad-free stream chosen for the current break
       this.refreshFailures = new Map(); // quality -> refreshes in a row that failed
+      this.searchRunning = false; // find() came back with nothing while its search goes on
+      this.searchOutcome = null; // how the last search ended without an ad-free stream (why the ad plays)
       this.refreshes = new Map(); // quality -> the refresh on its way (a poll doesn't wait it out)
       this.failedPlayerTypes = new Map();
       this.searching = false;
@@ -223,6 +240,7 @@ const MorAdblock = (() => {
       this.standalone = false;
       this.quiet = false; // standalone and not the stream watched: it shows no banner
       this.inAdBreak = false;
+      this.copyServed = false; // an ad-free copy played in this break (Twitch's player starts again at its end)
       this.lastSeen = now;
       this.lastVariantUrl = null; // the quality polled most recently
       this.aliases = new Map(); // addresses Twitch moved a quality to -> that quality's own address
@@ -243,7 +261,7 @@ const MorAdblock = (() => {
 
     qualityFor(url) {
       const key = urlKey(this.variantUrlFor(url));
-      if (!this.qualities.has(key)) this.qualities.set(key, { swappingAds: false, cleanPolls: 0, lastPoll: 0 });
+      if (!this.qualities.has(key)) this.qualities.set(key, { swappingAds: false, adPlayed: false, cleanPolls: 0, lastPoll: 0 });
       return this.qualities.get(key);
     }
 
@@ -256,6 +274,7 @@ const MorAdblock = (() => {
         if (!state.swappingAds) continue;
         if (now - state.lastPoll >= QUALITY_LEFT_MS) {
           state.swappingAds = false;
+          state.adPlayed = false;
           state.cleanPolls = 0;
           ended = true;
         } else {
@@ -273,6 +292,7 @@ const MorAdblock = (() => {
       const key = urlKey(this.variantUrlFor(url));
       const state = this.qualityFor(url);
       state.swappingAds = false;
+      state.adPlayed = false;
       state.cleanPolls = 0;
       this.backupResults.delete(key);
       this.refreshFailures.delete(key);
@@ -283,7 +303,10 @@ const MorAdblock = (() => {
         // (a quality the player switched away from mid-break would otherwise hold it open for good)
         if (other.swappingAds && now - other.lastPoll < QUALITY_LEFT_MS) return false;
       }
-      for (const other of this.qualities.values()) other.swappingAds = false;
+      for (const other of this.qualities.values()) {
+        other.swappingAds = false;
+        other.adPlayed = false;
+      }
       this.resetAfterBreak(key, now);
       return true;
     }
@@ -320,8 +343,13 @@ const MorAdblock = (() => {
     constructor({ http, clock = () => Date.now(), log = () => {}, changed = () => {},
       // (a browser's timers only work called as its own, not as this object's)
       timers = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (timer) => clearTimeout(timer) },
-      detailed = () => false, deviceId = randomDeviceId() }) {
+      detailed = () => false, deviceId = randomDeviceId(), restart = () => {} }) {
       this.detailed = detailed;
+      // restart: () -> void, starts Twitch's player in the tab again (an ad break answered with an ad-free copy is
+      // over: Twitch's web player lines its sound up with the picture only when it starts)
+      this.restart = restart;
+      this.restarts = []; // when Twitch's player was started again, the newest last
+      this.restartRetry = null; // {timer, tries} while a restart that failed is being tried again
       this.http = http;
       this.clock = clock;
       this.timers = timers;
@@ -344,7 +372,10 @@ const MorAdblock = (() => {
       let problem = null;
       let latest = Number.NEGATIVE_INFINITY;
       for (const [kind, told] of this.problems) {
-        if (now - told.at >= PROBLEM_KEPT_MS) {
+        // (Mor's limit on restarts goes with the restarts it counts)
+        const restartsFree = kind === "restarts" && this.restarts.filter((at) => now - at < RESTARTS_WINDOW_MS).length
+          < RESTARTS_KEPT;
+        if (restartsFree || (now - told.at >= PROBLEM_KEPT_MS && !LASTING.includes(kind))) {
           this.problems.delete(kind);
         } else if (told.at >= latest) {
           latest = told.at;
@@ -383,11 +414,56 @@ const MorAdblock = (() => {
       this.changed(); // (every poll of the break moves the banner's end on)
     }
 
+    // No ad-free stream for this ad: it plays. The hub says so and why (as its problem, unless a problem saying
+    // why is shown already), and no banner shows.
+    adGotThrough(session, why) {
+      this.adPlayed = true; // (this break isn't counted as blocked)
+      const shown = this.problems.get("backups");
+      if (!shown || this.clock() - shown.at >= PROBLEM_KEPT_MS) this.report("backups", why);
+      if (this.bannerSession === session) {
+        this.banner = null;
+        this.bannerSession = null;
+      }
+      if (this.activity === AD_PLAYED) return;
+      this.activity = AD_PLAYED;
+      this.changed();
+    }
+
+    // How it stands now, for a report: plain data (what a problem is read from afterwards).
+    snapshot() {
+      const now = this.clock();
+      const sessions = [...new Set(this.sessionsByVariant.values())].map((s) => ({
+        channel: s.channel, standalone: s.standalone, quiet: s.quiet, inAdBreak: s.inAdBreak,
+        seenAgoMs: now - s.lastSeen, lastVariant: s.lastVariantUrl ? s.lastVariantUrl.slice(0, 160) : null,
+        variants: s.variants.map((v) => `${v.resolution || "audio"} ${v.codecs || ""}`.trim()),
+        searching: s.searching, searchRunning: s.searchRunning, breakGeneration: s.breakGeneration,
+        lastEmptySearchAgoMs: Number.isFinite(s.lastEmptySearchAt) ? now - s.lastEmptySearchAt : null,
+        backupTypes: [...s.backupMasters.keys()], failedPlayerTypes: [...s.failedPlayerTypes.keys()],
+        backups: [...s.backupResults.entries()].map(([quality, b]) => ({ quality: quality.slice(0, 160),
+          playerType: b.playerType, resolution: b.resolution })),
+        qualities: [...s.qualities.entries()].map(([quality, q]) => ({ quality: quality.slice(0, 160), ...q,
+          lastPoll: undefined, polledAgoMs: now - q.lastPoll })),
+        numbering: { ...s.numbering },
+        stitchers: [...s.stitchers.entries()].map(([quality, t]) => ({ quality: quality.slice(0, 160),
+          rewriting: t.rewriting, nextSequence: t.nextSequence, sequenceOffset: t.sequenceOffset,
+          discontinuityOffset: t.discontinuityOffset, lastSource: t.lastSource, emptyPolls: t.emptyPolls,
+          handBackWaits: t.handBackWaits, laggingSource: t.laggingSource, adsSeen: t.seenAdUris.size })),
+      }));
+      return { activity: this.activity, banner: this.banner, breaks: this.breaks, adPlayed: Boolean(this.adPlayed),
+        problems: [...this.problems.entries()].map(([kind, p]) => ({ kind, detail: p.detail, agoMs: now - p.at })),
+        sessions };
+    }
+
     breakOver() {
       this.banner = null;
       this.bannerSession = null;
-      this.activity = BREAK_OVER;
-      this.breaks += 1;
+      if (this.adPlayed) {
+        this.adPlayed = false; // (an ad of it played: not a break blocked, and the hub goes on saying so)
+        this.activity = AD_PLAYED;
+      } else {
+        this.activity = BREAK_OVER;
+        this.breaks += 1;
+      }
       this.problems.delete("backups"); // (it was this break's)
       this.changed();
     }
@@ -444,7 +520,7 @@ const MorAdblock = (() => {
         }
       }
       if (session) return this.onMediaPlaylist(session, url, body);
-      // Blocked on its own: its ads cut out (an ad-free stream needs the list of qualities).
+      // Blocked on its own: no ad-free stream for it (that needs the list of qualities), so its ads play.
       if (!latest) {
         // Its stream's list of qualities wasn't seen: a stream that was already playing when the ad blocker
         // started. Likely the one on screen: it shows the banner.
@@ -535,9 +611,11 @@ const MorAdblock = (() => {
       const qualities = variants.map((v) => `${v.resolution == null ? "audio" : v.resolution} ${v.codecs}`).join(", ");
       this.log(`Watching ${channel} as ${tokenPlayerType(url)}: ${qualities}`);
       if (playing) return;
+      this.newStream();
       // (what the hub says starts afresh for this stream)
       this.activity = WATCHING;
       this.banner = null;
+      this.adPlayed = false; // (a break left before its end isn't this stream's)
       this.problems.clear();
       this.breaks = 0;
       this.changed();
@@ -548,14 +626,18 @@ const MorAdblock = (() => {
       // The search can take seconds: one per stream at a time; a poll arriving during one doesn't start another.
       let backup = null;
       let searchNote = "";
+      let waiting = false; // an ad-free stream is still being looked for: the ad is held back meanwhile
+      let why = "Twitch's other players had the ad as well"; // why the ad plays, if it does
       if (H.hasAdSegments(playlist)) {
         const variant = H.variantByUrl(session.variants, session.variantUrlFor(url));
         if (!variant) {
           searchNote = " (quality unknown)";
+          why = "the stream's list of qualities wasn't seen; loading the page again lets Mor replace its ads";
         } else if (session.searching) {
           // Another poll (a retry, another quality) is asking right now: the ad-free stream already in use,
           // without waiting, so the stream stays on one source instead of cutting the ad.
           backup = session.backupResults.get(urlKey(variant.url)) || null;
+          waiting = backup == null;
           searchNote = " (another poll is searching)";
         } else {
           session.searching = true;
@@ -565,15 +647,17 @@ const MorAdblock = (() => {
           } finally {
             session.searching = false;
           }
+          waiting = backup == null && session.searchRunning;
+          if (session.searchOutcome) why = session.searchOutcome;
           searchNote = ` (searched ${this.clock() - searchStart}ms)`;
         }
       }
-      const output = this.handleMediaPlaylist(session, url, body, playlist, backup, searchNote);
+      const output = this.handleMediaPlaylist(session, url, body, playlist, backup, searchNote, waiting, why);
       if (this.detailed()) this.log(`Served ${session.channel}: ${servedSummary(H.parseMedia(output, url))}`);
       return output;
     }
 
-    handleMediaPlaylist(session, url, body, playlist, backup, searchNote) {
+    handleMediaPlaylist(session, url, body, playlist, backup, searchNote, waiting = false, why = "") {
       const now = this.clock();
       const loud = !session.quiet; // a playlist of another player (not the stream on screen) shows no banner
       session.lastSeen = now;
@@ -609,11 +693,29 @@ const MorAdblock = (() => {
           const label = qualityLabel(backup.resolution);
           if (loud) this.blocking(label, session);
           this.say(session, `Serving ${backup.playerType} ${backup.resolution} instead`, `${searchNote} on ${session.channel}`);
+          session.copyServed = true; // (the player starts again when the break is over: restartPlayer)
           return stitcher.process(H.parseMedia(backup.playlist, backup.url), backup.playlist, `backup:${backup.playerType}`);
         }
-        if (loud) this.blocking(null, session);
-        this.say(session, "No ad-free stream, cutting the ad out", `${searchNote} on ${session.channel}`);
-        return stitcher.process(playlist, body, H.NATIVE);
+        // Still looking (a few seconds at most): the ad is held back, and the player waits. Only while the player
+        // has something to wait on (never an empty playlist: at a pre-roll that is a player starting itself again
+        // and again), and not once an ad of this break has played (its segments are the player's already).
+        if (waiting && !quality.adPlayed && stitcher.canHoldBack(playlist)) {
+          if (loud) this.blocking(qualityLabel(null), session);
+          this.say(session, "Looking for an ad-free stream, holding the ad back", `${searchNote} on ${session.channel}`);
+          return stitcher.process(playlist, body, H.NATIVE);
+        }
+        // Nothing ad-free to play in its place: the ad goes to the player as Twitch sent it, and the hub says why.
+        // (Cut out for good instead, a pre-roll leaves Twitch's player with no segments at all: it asks many times
+        // a second, starts itself again and again, and the page says the channel is offline.)
+        if (waiting) {
+          why = quality.adPlayed ? "an ad-free stream is still being looked for, and this break's ad already played"
+            : "an ad-free stream is still being looked for, and Twitch's player had nothing else to play";
+        }
+        quality.adPlayed = true;
+        if (loud) this.adGotThrough(session, why);
+        this.say(session, waiting ? "No ad-free stream yet, the ad plays meanwhile" : "No ad-free stream, the ad plays",
+          `${searchNote} on ${session.channel}`);
+        return stitcher.process(playlist, body, H.NATIVE, true);
       }
       // Ad markers can stay in the playlist a while after the ad itself, so the break follows the ad segments. It
       // ends after two clean polls in a row, so a single clean window (between two ads) doesn't end it and start
@@ -625,6 +727,7 @@ const MorAdblock = (() => {
         if (++quality.cleanPolls >= 2 && session.endAdSwap(url, now)) {
           this.log(`Ad break over on ${session.channel}`);
           if (loud) this.breakOver();
+          this.afterBreak(session, loud, now);
         }
         return output;
       }
@@ -632,6 +735,7 @@ const MorAdblock = (() => {
         // The player switched to this (clean) quality during the break and left the other one.
         this.log(`Ad break over on ${session.channel} (quality changed)`);
         if (loud) this.breakOver();
+        this.afterBreak(session, loud, now);
       }
       const held = this.banner ? this.bannerSession : null;
       if (loud && held && held !== session && held.channel === session.channel
@@ -640,8 +744,12 @@ const MorAdblock = (() => {
         // ad: the break it left is over, as with a quality left.
         this.log(`Ad break over on ${session.channel} (the player started the stream again)`);
         held.inAdBreak = false;
-        for (const state of held.qualities.values()) state.swappingAds = false;
+        for (const state of held.qualities.values()) {
+          state.swappingAds = false;
+          state.adPlayed = false;
+        }
         held.resetAfterBreak(null, now); // (its searches still running, and what they found, are this break's)
+        held.copyServed = false; // (started again already: its sound is in step)
         this.breakOver();
       }
       // No ad on this quality: Twitch's own playlist, only its ad markers taken out. Its numbering, low latency
@@ -655,6 +763,57 @@ const MorAdblock = (() => {
       const output = stitcher.passThrough(playlist, body);
       if (wasStitched) this.log(`Back to Twitch's own playlist on ${session.channel}`);
       return output;
+    }
+
+    // A break is over: when an ad-free copy played in it, Twitch's player starts again on Twitch's own stream, so
+    // its sound is in step with the picture again.
+    afterBreak(session, loud, now) {
+      if (loud && session.copyServed) this.restartPlayer(session, now);
+      session.copyServed = false;
+    }
+
+    restartPlayer(session, now) {
+      this.restarts = this.restarts.filter((at) => now - at < RESTARTS_WINDOW_MS);
+      if (this.restarts.length >= RESTARTS_KEPT) {
+        this.report("restarts", `it was started again ${RESTARTS_KEPT} times in ${RESTARTS_WINDOW_MS / 60000} minutes, `
+          + "and Mor stops there so it can't go on and on");
+        return;
+      }
+      this.restarts.push(now);
+      this.stopRestartRetry();
+      this.log(`Starting Twitch's player again on ${session.channel}, so its sound is in step after the ad-free copy`);
+      this.restart();
+    }
+
+    // How starting the player again went (content/player-restart.js). One that didn't happen is tried again (its
+    // notice stays meanwhile), until it does or a new stream starts.
+    restarted(ok, why, how) {
+      if (ok) {
+        this.stopRestartRetry();
+        this.log(`Twitch's player started again${how ? ` (${how})` : ""}`);
+        if (this.problems.delete("restart")) this.changed();
+        return;
+      }
+      this.report("restart", why);
+      const tries = this.restartRetry ? this.restartRetry.tries + 1 : 1;
+      this.stopRestartRetry();
+      const wait = RESTART_RETRY_MS[Math.min(tries, RESTART_RETRY_MS.length) - 1];
+      const timer = this.timers.setTimeout(() => {
+        this.log(`Starting Twitch's player again, try ${tries + 1}`);
+        this.restart();
+      }, wait);
+      this.restartRetry = { timer, tries };
+    }
+
+    stopRestartRetry() {
+      if (this.restartRetry) this.timers.clearTimeout(this.restartRetry.timer);
+      this.restartRetry = null;
+    }
+
+    // A new stream in the player (a new list of qualities): started afresh, its sound in step.
+    newStream() {
+      this.stopRestartRetry();
+      if (this.problems.delete("restart")) this.changed();
     }
 
     // What a stream's break is being answered with, said in the log when it changes (not with every poll).
@@ -706,6 +865,7 @@ const MorAdblock = (() => {
     // the search takes longer than the player should wait. A search that runs over keeps going and stores what
     // it finds, so the next poll (about 2 seconds later) uses it.
     async find(session, target) {
+      session.searchRunning = false;
       const key = urlKey(target.url);
       const committed = session.backupResults.get(key);
       if (committed) {
@@ -775,7 +935,15 @@ const MorAdblock = (() => {
           session.backupResults.delete(key);
         }
       }
-      if (session.pendingSearch && session.pendingSearch.done) session.pendingSearch = null;
+      let lateFailure = null; // a search that failed after the poll that started it stopped waiting for it
+      if (session.pendingSearch && session.pendingSearch.done) {
+        if (session.pendingSearch.error) {
+          lateFailure = session.pendingSearch.error;
+          this.log(`Backup search failed: ${lateFailure.message}`);
+          this.report("failed", `the search for an ad-free stream: ${lateFailure.message}`);
+        }
+        session.pendingSearch = null;
+      }
       if (!session.pendingSearch) {
         // The player asks for a new playlist every couple of seconds. When no player type was ad-free, searching
         // again right away only floods Twitch with requests, which it answers by slowing everything down.
@@ -784,24 +952,34 @@ const MorAdblock = (() => {
           this.log(`Backup search paused (nothing ad-free ${since}ms ago)`);
           return null;
         }
+        // (a new search: how the last one ended is no longer why, unless it failed unseen; cleared before it
+        // starts, as a search that can ask no player type ends at once with its own reason)
+        session.searchOutcome = lateFailure ? failedSearch(lateFailure) : null;
         session.pendingSearch = track(this.search(session, target));
       }
       const search = session.pendingSearch;
       if (await this.within(search, PLAYER_WAIT_MS)) {
         if (search.error) {
-          // The search itself failed: the ad is cut out instead, and the user is told.
+          // The search itself failed: the ad plays, and the user is told why.
           this.log(`Backup search failed: ${search.error.message}`);
           this.report("failed", `the search for an ad-free stream: ${search.error.message}`);
+          session.searchOutcome = failedSearch(search.error);
           return null;
         }
         const result = search.value;
-        // (a search started for another quality stored its result for that one)
-        return result && key === urlKey(result.target) ? result : null;
+        if (result && key !== urlKey(result.target)) {
+          // (a search started for another quality stored its result for that one: this quality's own search
+          // starts with its next poll)
+          session.searchRunning = true;
+          return session.backupResults.get(key) || null;
+        }
+        return result;
       }
       // A lower quality ad-free stream may already be in while better ones are still being asked.
       const provisional = session.backupResults.get(key) || null;
+      session.searchRunning = provisional == null;
       this.log(`Backup search still running, ${provisional ? `serving ${provisional.playerType} ${provisional.resolution}`
-        : "cutting the ad out"} meanwhile`);
+        : "holding the ad back"} meanwhile`);
       return provisional;
     }
 
@@ -829,7 +1007,10 @@ const MorAdblock = (() => {
             if (wake) wake();
           });
       });
-      if (asked === 0) return null;
+      if (asked === 0) {
+        session.searchOutcome = "asking Twitch's other players failed moments ago; Mor asks again shortly";
+        return null;
+      }
       let timedOut = false;
       const timer = this.timers.setTimeout(() => {
         timedOut = true;
@@ -880,6 +1061,10 @@ const MorAdblock = (() => {
       // Every type failing (rather than having ads) points at a changed token or usher API, or at the network.
       // (said without the player type it was asked as, which only the log has a use for)
       if (!best && failed === asked) this.report("backups", lastError && lastError.replace(/^[a-z_]+: /, ""));
+      if (!best) {
+        session.searchOutcome = failed === asked ? `asking Twitch's other players failed: ${(lastError || "").replace(/^[a-z_]+: /, "")}`
+          : timedOut ? "Twitch's other players didn't answer in time" : "Twitch's other players had the ad as well";
+      }
       if (best) {
         if (this.problems.delete("backups")) this.changed();
         this.log(`Using ${best.playerType} playlist ${best.resolution} for ${session.channel}`);
@@ -971,7 +1156,7 @@ const MorAdblock = (() => {
     return BLOCKED_HOSTS.some((domain) => name === domain || name.endsWith("." + domain));
   }
 
-  return { Blocker, Session, PLAYER_TYPES, PROBLEMS, BLOCKED_HOSTS, BANNER_MS, PROBLEM_KEPT_MS, WATCHING, CUTTING,
+  return { Blocker, Session, PLAYER_TYPES, PROBLEMS, BLOCKED_HOSTS, BANNER_MS, PROBLEM_KEPT_MS, WATCHING, AD_PLAYED,
     BREAK_OVER, isBlockedHost, isMasterPlaylist, isLiveMediaPlaylist, isPreview, tokenPlayerType, tokenRequestBody,
     parseToken, usherUrl, qualityLabel };
 })();

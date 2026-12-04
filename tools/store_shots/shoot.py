@@ -45,7 +45,7 @@ def main(gecko):
     out = ROOT / "store"
     out.mkdir(exist_ok=True)
     try:
-        for i, kind in enumerate(["filtering", "servers", "setup"], 1):
+        for i, kind in enumerate(["working", "servers", "setup"], 1):
             shoot(d, kind).save(out / f"screenshot-{i}-{kind}.png")
             print(out / f"screenshot-{i}-{kind}.png")
     finally:

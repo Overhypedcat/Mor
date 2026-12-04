@@ -46,6 +46,13 @@ class FakeSession:
     def retry(self):
         self.retried += 1
 
+    def snapshot(self):
+        return {"sid": self.sid}
+
+    def last_minute(self):
+        import numpy as np
+        return np.zeros(4800, np.float32)
+
 
 class HostTests(unittest.TestCase):
     def setUp(self):
@@ -76,6 +83,74 @@ class HostTests(unittest.TestCase):
                       {"type": "filter-stop", "sid": "1"})
         first, second = FakeSession.made
         self.assertTrue(first.stopped and second.stopped)
+
+    def test_an_ad_blocker_report_is_saved_with_the_extensions_state_and_lines(self):
+        _, said = self.run_host({"type": "report", "id": 7, "kind": "ads", "state": {"x": 1}, "lines": ["a", "b"]})
+        answer, = [m for m in said if m["type"] == "report"]
+        self.assertEqual(answer["id"], 7)
+        folder = answer["path"]
+        with open(os.path.join(folder, "report.json"), encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["extension"], {"x": 1})
+        self.assertEqual(saved["helper"]["version"], host.VERSION)
+        with open(os.path.join(folder, "log.txt"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "a\nb\n")
+        self.assertTrue(folder.startswith(os.path.join(self.tmp.name, "Mor", "reports")))
+
+    def test_a_music_filter_report_carries_the_filters_state_its_sound_and_the_helpers_log(self):
+        os.makedirs(os.path.join(self.tmp.name, "Mor"), exist_ok=True)
+        with open(os.path.join(self.tmp.name, "Mor", "helper.log"), "w", encoding="utf-8") as f:
+            f.write("helper line\n")
+        _, said = self.run_host({"type": "filter-start", "sid": "1"},
+                                {"type": "report", "id": 1, "kind": "music", "sid": "1", "state": {}, "lines": "x"})
+        answer, = [m for m in said if m["type"] == "report"]
+        folder = answer["path"]
+        with open(os.path.join(folder, "report.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["helper"]["filter"], {"sid": "1"})
+        with open(os.path.join(folder, "log.txt"), encoding="utf-8") as f:
+            self.assertIn("helper line", f.read())
+        self.assertTrue(os.path.exists(os.path.join(folder, "stream.wav")))
+
+    def test_a_filter_whose_state_cant_be_read_still_gets_its_report(self):
+        with mock.patch.object(FakeSession, "snapshot", side_effect=RuntimeError("dictionary changed size during iteration")):
+            _, said = self.run_host({"type": "filter-start", "sid": "1"},
+                                    {"type": "report", "id": 1, "kind": "music", "sid": "1", "state": {}, "lines": []})
+        answer, = [m for m in said if m["type"] == "report"]
+        with open(os.path.join(answer["path"], "report.json"), encoding="utf-8") as f:
+            self.assertIn("RuntimeError", json.load(f)["helper"]["filter"]["error"])
+
+    def test_any_failure_to_write_a_report_is_answered_not_left_to_time_out(self):
+        with mock.patch("mor_helper.host.reports.write", side_effect=ValueError("odd")):
+            _, said = self.run_host({"type": "report", "id": 3, "kind": "ads", "state": {}, "lines": []})
+        answer, = [m for m in said if m["type"] == "report"]
+        self.assertEqual(answer["id"], 3)
+        self.assertTrue(answer["error"].startswith("Report not saved | The report couldn't be written: ValueError"))
+
+    def test_a_report_that_cant_be_written_says_why(self):
+        with mock.patch("mor_helper.host.reports.write", side_effect=OSError(28, "No space left on device")):
+            _, said = self.run_host({"type": "report", "id": 2, "kind": "ads", "state": {}, "lines": []})
+        answer, = [m for m in said if m["type"] == "report"]
+        self.assertTrue(answer["error"].startswith("Report not saved | The report couldn't be written"), answer)
+
+    def test_the_ad_blockers_lines_go_to_a_file_of_their_own(self):
+        with tempfile.TemporaryDirectory() as folder:
+            handler = host.ads_handler(__import__("pathlib").Path(folder))
+            try:
+                handler.emit(__import__("logging").LogRecord("mor.ads", 20, "", 0,
+                                                             "2026-12-04 19:18:52.124 tab 2: Ad markers on someone", None, None))
+            finally:
+                handler.close()
+            with open(os.path.join(folder, "adblock.log"), encoding="utf-8") as f:
+                self.assertEqual(f.read().rstrip(), "2026-12-04 19:18:52.124 tab 2: Ad markers on someone")
+
+    def test_the_extensions_own_log_lines_go_to_the_ad_blockers_logger(self):
+        with self.assertLogs("mor.ads", level="INFO") as logged:
+            _, sent = self.run_host({"type": "log", "lines": ["tab 2: Ad markers on someone", "x" * 5000, 7]},
+                                    {"type": "log"})
+        self.assertEqual(logged.records[0].getMessage(), "tab 2: Ad markers on someone")
+        self.assertEqual(len(logged.records[1].getMessage()), host.LOG_LINE_CHARS)  # one line can't fill it
+        self.assertEqual(logged.records[2].getMessage(), "7")
+        self.assertEqual(sent, [])  # nothing to answer, and a message without lines is no error
 
     def test_hello_says_what_is_set_up(self):
         _, replies = self.run_host({"type": "hello"})
@@ -116,6 +191,30 @@ class HostTests(unittest.TestCase):
     def test_anything_going_wrong_is_answered_not_dropped(self):
         _, replies = self.run_host({"type": "what"}, {"type": "retry"})
         self.assertIn("doesn't know 'what'", replies[0]["text"])
+
+    def test_an_error_names_the_question_it_answers(self):
+        _, replies = self.run_host({"type": "what", "id": 4})
+        self.assertEqual(replies[0]["id"], 4)
+        with mock.patch("mor_helper.vpn.add_config", side_effect=ValueError("bad")):
+            _, replies = self.run_host({"type": "server-add", "id": 5, "name": "a", "text": "b"})
+        self.assertEqual((replies[0]["type"], replies[0]["id"]), ("error", 5))
+
+    def test_a_filter_whose_last_minute_cant_be_had_gets_its_report_saved_without_the_sound(self):
+        with mock.patch.object(FakeSession, "last_minute", side_effect=MemoryError("no room"), create=True):
+            _, said = self.run_host({"type": "filter-start", "sid": "1"},
+                                    {"type": "report", "id": 6, "kind": "music", "sid": "1", "state": {}, "lines": []})
+        answer, = [m for m in said if m["type"] == "report"]
+        self.assertEqual(answer["id"], 6)
+        self.assertFalse(os.path.exists(os.path.join(answer["path"], "stream.wav")))
+        with open(os.path.join(answer["path"], "report.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["helper"]["sound"], "not saved: MemoryError: no room")
+
+    def test_a_music_report_whose_log_cant_be_read_is_saved_saying_so(self):
+        with mock.patch("mor_helper.host.reports.tail", side_effect=PermissionError("locked")):
+            _, said = self.run_host({"type": "report", "id": 7, "kind": "music", "sid": "x", "state": {}, "lines": []})
+        answer, = [m for m in said if m["type"] == "report"]
+        with open(os.path.join(answer["path"], "log.txt"), encoding="utf-8") as f:
+            self.assertIn("helper.log couldn't be read: PermissionError: locked", f.read())
 
     def test_a_crash_in_handling_is_told(self):
         with mock.patch("mor_helper.vpn.add_config", side_effect=ValueError("bad")):

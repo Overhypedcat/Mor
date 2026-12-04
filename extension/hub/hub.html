@@ -16,9 +16,9 @@
   <p class="alert" id="helper-error" hidden></p>
 
   <section class="card setup" id="setup" hidden>
-    <h2>Mor needs its helper on this PC</h2>
-    <p class="sub">Mor's extension does its work through a small helper program that runs on your PC while you watch
-      Twitch. It isn't installed yet. It's for Windows 10 and 11.</p>
+    <h2>Mor's helper isn't on this PC</h2>
+    <p class="sub">The music filter and the 1440p unlock work through a small helper program that runs on your PC while
+      you watch Twitch. It isn't installed yet. It's for Windows 10 and 11. The ad blocker works without it.</p>
     <ol>
       <li>Download Mor from <a href="https://github.com/Overhypedcat/Mor/releases/latest" target="_blank" rel="noopener">its latest release on GitHub</a>: <b>Source code (zip)</b>.</li>
       <li>Unzip it, and double-click <b>Install Mor.cmd</b> in the folder.</li>
@@ -40,7 +40,11 @@
     <div class="status" id="ads-status" hidden>
       <span class="dot" id="ads-dot"></span>
       <div class="lines"><p class="main" id="ads-text"></p><p class="detail" id="ads-detail" hidden></p></div>
+      <button class="report" id="ads-report" aria-label="Save a report of the ad blocker" title="Save a report of the ad blocker">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V4" /><path d="M6 4h11l-2.5 4 2.5 4H6" /></svg>
+      </button>
     </div>
+    <p class="report-note" id="ads-note" hidden></p>
   </section>
 
   <section class="card" id="filter-card">
@@ -58,7 +62,11 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12a7 7 0 1 1-2.05-4.95" /><path d="M19.5 4.5v4h-4" /></svg>
         <span id="filter-wait"></span>
       </button>
+      <button class="report" id="filter-report" aria-label="Save a report of the music filter" title="Save a report of the music filter">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V4" /><path d="M6 4h11l-2.5 4 2.5 4H6" /></svg>
+      </button>
     </div>
+    <p class="report-note" id="filter-note" hidden></p>
   </section>
 
   <section class="card" id="unlock-card">

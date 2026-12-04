@@ -67,13 +67,17 @@ function renderFilter() {
   setSwitch($("filter-switch"), Boolean(tab && tab.filterOn), Boolean(channel));
   const on = Boolean(tab && tab.filterOn && channel);
   show($("filter-status"), on);
-  if (!on) return;
+  if (!on) {
+    renderReport("filter", false); // (a report's note goes on showing, and clearing, with the filter off)
+    return;
+  }
   const f = tab.filter;
   const row = Mor.rowText(true, f, tab.audio, Date.now());
   showStatus("filter", row.text, row.detail, row.problem ? "bad" : f.state === "filtering" ? "on" : "");
   const wait = Math.max(0, Math.ceil((f.retryAt - Date.now()) / 1000));
   $("filter-retry").disabled = wait > 0 || !state.helper.connected || Mor.fetching(f);
   $("filter-wait").textContent = wait > 0 ? `${wait} s` : "";
+  renderReport("filter", true);
 }
 
 let adsPending = false; // the ad blocker's switch was pressed and its answer isn't in yet: the next press waits
@@ -87,7 +91,47 @@ function renderAds() {
   const line = Mor.adsText(state.adblockOn, state.ads, adsError);
   show($("ads-status"), Boolean(line));
   if (line) showStatus("ads", line.text, line.detail, line.kind);
+  renderReport("ads", Boolean(line)); // (also when the stream is in the small player of another tab)
 }
+
+// The report buttons: one press saves one report (a press while it's being saved does nothing); where it was saved,
+// or why it wasn't, shows under the card for a while.
+const REPORT_NOTE_MS = 20000;
+const reports = { ads: { pending: false, note: null, bad: false, timer: null },
+  filter: { pending: false, note: null, bad: false, timer: null } };
+
+function renderReport(prefix, available) {
+  const r = reports[prefix];
+  show($(`${prefix}-report`), !state.helper.missing); // (reports are saved by the helper)
+  $(`${prefix}-report`).disabled = r.pending || !available;
+  $(`${prefix}-note`).textContent = r.pending ? "Saving a report" : r.note || "";
+  $(`${prefix}-note`).classList.toggle("bad", !r.pending && r.bad);
+  show($(`${prefix}-note`), r.pending || Boolean(r.note));
+}
+
+async function saveReport(prefix) {
+  const r = reports[prefix];
+  if (r.pending) return;
+  r.pending = true;
+  clearTimeout(r.timer);
+  r.note = null;
+  render();
+  let reply;
+  try {
+    reply = await browser.runtime.sendMessage({ type: "report", kind: prefix === "ads" ? "ads" : "music", tabId });
+  } catch (error) {
+    reply = { error: `Report not saved | ${error.message}` };
+  }
+  r.pending = false;
+  r.bad = !reply || !reply.path;
+  r.note = reply && reply.path ? `Report saved in ${Mor.reportPlace(reply.path)}`
+    : Mor.splitProblem((reply && reply.error) || "Report not saved | No answer").filter(Boolean).join(": ");
+  r.timer = setTimeout(() => { r.note = null; render(); }, REPORT_NOTE_MS);
+  render();
+}
+
+$("ads-report").addEventListener("click", () => saveReport("ads"));
+$("filter-report").addEventListener("click", () => saveReport("filter"));
 
 function unlockReadiness() {
   const missing = [];

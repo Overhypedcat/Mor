@@ -190,6 +190,7 @@ const Mor = (() => {
   // doing in the tab's stream. ads: the tab's blocker's status ({activity, problem, breaks}), or null with no stream
   // seen yet. -> {text, detail, kind ('bad', 'on' while an ad is being blocked, or '')}, or null when it's off.
   // switchError: why the last press of its switch didn't switch it (shown whether it's on or off).
+  const AD_PLAYED = "An ad played"; // (the ad blocker's own words, background/adblock.js)
   function adsText(on, ads, switchError) {
     if (switchError) return { text: "Not switched", detail: switchError, kind: "bad" };
     if (!on) return null;
@@ -200,6 +201,8 @@ const Mor = (() => {
     if (!ads || !ads.activity) return { text: "Waiting for stream", detail: null, kind: "" };
     if (ads.banner) return { text: ads.activity, detail: null, kind: "on" };
     const count = ads.breaks > 0 ? `${ads.breaks} ad break${ads.breaks === 1 ? "" : "s"} blocked` : null;
+    // (an ad that played is said first, with the breaks blocked under it)
+    if (ads.activity === AD_PLAYED) return { text: ads.activity, detail: count, kind: "" };
     return { text: count || ads.activity, detail: null, kind: "" };
   }
 
@@ -211,6 +214,12 @@ const Mor = (() => {
     const playing = videos.filter((v) => v.playing);
     const pick = largest(playing.filter((v) => /^site/.test(v.type || ""))) || largest(playing) || largest(videos);
     return pick ? pick.video : null;
+  }
+
+  // Where a report was saved, from Mor's own folder on (C:\Users\...\AppData\Local\Mor\reports\x -> Mor\reports\x).
+  function reportPlace(path) {
+    const at = String(path).search(/[\\/]Mor[\\/]reports[\\/]/);
+    return at < 0 ? String(path) : String(path).slice(at + 1);
   }
 
   // Which Mor this is, as the hub says it at its foot.
@@ -237,7 +246,7 @@ const Mor = (() => {
   }
 
   return { helperOutdated, isQuality, qualities, unlockedOnly, needsVpn, usherChannel, pageChannel, parseStatus, applyStatus,
-    toBase64, fromBase64, serverLabel, rowText, adsText, streamVideo, splitProblem, secondsLeft, fetching, versionLabel, SEP };
+    toBase64, fromBase64, serverLabel, rowText, adsText, streamVideo, splitProblem, secondsLeft, fetching, versionLabel, reportPlace, SEP };
 })();
 
 if (typeof module !== "undefined") module.exports = Mor;

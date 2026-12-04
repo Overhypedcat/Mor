@@ -40,6 +40,7 @@ function load({ cookie = "tok", nativeFails = false, nativeMissing = false } = {
       onChanged: event() },
     runtime: {
       onConnect: event(), onMessage: event(), onInstalled: event(), getURL: (p) => `moz-extension://x/${p}`,
+      getManifest: () => ({ version: "2.0.1" }),
       connectNative: () => {
         if (nativeFails) throw new Error("No such native application mor_helper");
         const port = fakePort("native");
@@ -439,15 +440,16 @@ test("the ad blocker: an ad stitched into the stream is replaced by the ad-free 
   assert.ok(log.some((line) => line.includes("tab 1") && line.includes("Serving site 1920x1080 instead")));
 });
 
-test("the ad blocker: no ad-free stream to be had is said in the hub, and the ad is cut out", async () => {
+test("the ad blocker: no ad-free stream to be had is said in the hub, and the ad plays", async () => {
   const { m } = await watching();
   m.fetch = async () => ({ status: 403, text: async () => "no" });
   await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
-  const served = await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llaa", true));
-  assert.ok(served.includes(Playlists.segment("n", 103)) && !served.includes("/ads/"));
+  const ad = Playlists.media("n", 102, "llaa", true);
+  const served = await finish(m.playlist(1, OWN_1080), ad);
+  assert.strictEqual(served, ad);
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   const [short, story] = state.ads.problem.split(" | ");
-  assert.strictEqual(short, "No ad-free stream");
+  assert.strictEqual(short, "Ad not blocked");
   assert.match(story, /no access token/);
 });
 
@@ -736,4 +738,302 @@ test("the ad blocker and the 1440p unlock together: an ad in the unlocked stream
   assert.ok(m.fetched.some((line) => line.endsWith(OTHER_1080)));
   assert.strictEqual(m.route(-1, OTHER_1080).type, "direct");
   assert.strictEqual(m.playlist(-1, OTHER_1080), null);
+});
+
+test("the ad blocker's log goes to the helper, which keeps it in a file on the PC", async () => {
+  const { m } = await watching();
+  vm.runInContext("sendAdLog()", m.context); // (its batch timer, at once)
+  const port = m.natives.at(-1);
+  m.helperSays({ type: "hello", version: "2.0.1", tunnel: true, javascript: true, servers: [] });
+  vm.runInContext("sendAdLog()", m.context);
+  const sent = port.sent.filter((x) => x.type === "log");
+  assert.strictEqual(sent.length, 1);
+  assert.ok(sent[0].lines.some((line) => /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} tab 1: Watching someone as /.test(line)), sent[0].lines.join("\n"));
+  vm.runInContext("sendAdLog()", m.context);
+  assert.strictEqual(port.sent.filter((x) => x.type === "log").length, 1); // each line once
+});
+
+test("the ad blocker's log waits for a helper that keeps it, and doesn't start one again and again", async () => {
+  const { m } = await watching();
+  vm.runInContext("sendAdLog()", m.context);
+  m.helperSays({ type: "hello", version: "2.0.0", tunnel: true, javascript: true, servers: [] }); // before 2.0.1
+  vm.runInContext("sendAdLog()", m.context);
+  assert.strictEqual(m.natives.at(-1).sent.filter((x) => x.type === "log").length, 0);
+  assert.ok(vm.runInContext("adLogUnsent.length", m.context) > 0); // kept for a helper that keeps them
+
+  // a helper that stops as soon as it's started isn't started again for the log within the minute
+  const n = load();
+  vm.runInContext("noteAds(1, 'a line')", n.context);
+  vm.runInContext("sendAdLog()", n.context);
+  assert.strictEqual(n.natives.length, 1);
+  n.natives[0].onDisconnect.fire({ error: null }); // it stopped
+  vm.runInContext("sendAdLog(); sendAdLog(); sendAdLog()", n.context);
+  assert.strictEqual(n.natives.length, 1);
+  vm.runInContext("adLogStarted -= 60000", n.context); // a minute later
+  vm.runInContext("sendAdLog()", n.context);
+  assert.strictEqual(n.natives.length, 2);
+});
+
+// reports
+
+// the helper connected, saying it is this version
+function up(m, version) {
+  if (!m.natives.length || m.natives.at(-1).disconnected) vm.runInContext("helper.connect()", m.context);
+  m.helperSays({ type: "hello", version, tunnel: true, javascript: true, servers: [] });
+}
+
+async function reported(m, port, kind, answer) {
+  const asked = m.ask({ type: "report", kind, tabId: 1 });
+  await tick();
+  const snapshot = port.sent.find((x) => x.type === "snapshot");
+  if (snapshot) port.onMessage.fire({ type: "snapshot", id: snapshot.id, data: { url: "https://www.twitch.tv/someone" } });
+  await tick();
+  const ask = m.natives.at(-1).sent.find((x) => x.type === "report");
+  if (ask && answer) m.helperSays({ type: "report", id: ask.id, ...answer(ask) });
+  return { reply: await asked, ask };
+}
+
+test("an ad blocker report carries the blocker's state, the playlists and the log, and says where it was saved", async () => {
+  const { m, port } = await watching();
+  up(m, "2.0.1");
+  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
+  const { reply, ask } = await reported(m, port, "ads", () => ({ path: "C:/Users/x/AppData/Local/Mor/reports/r ads" }));
+  same(reply, { path: "C:/Users/x/AppData/Local/Mor/reports/r ads" });
+  assert.strictEqual(ask.kind, "ads");
+  assert.strictEqual(ask.state.page.url, "https://www.twitch.tv/someone");
+  assert.strictEqual(ask.state.adblock.sessions[0].channel, "someone");
+  assert.strictEqual(ask.state.playlists.length, 1);
+  assert.match(ask.state.playlists[0].got, /#EXTM3U/);
+  assert.ok(ask.lines.some((line) => line.includes("Watching someone")));
+});
+
+test("a music filter report names the tab's filter so the helper adds its sound", async () => {
+  const { m, port } = await watching();
+  up(m, "2.0.1");
+  port.onMessage.fire({ type: "filter-start", sid: "s1" });
+  const { reply, ask } = await reported(m, port, "music", () => ({ path: "p" }));
+  same(reply, { path: "p" });
+  assert.strictEqual(ask.sid, "s1");
+  assert.strictEqual(ask.state.adblock, undefined);
+});
+
+test("a report press while one is being saved gets that one, not a second report", async () => {
+  const { m, port } = await watching();
+  up(m, "2.0.1");
+  const first = m.ask({ type: "report", kind: "ads", tabId: 1 });
+  const second = m.ask({ type: "report", kind: "ads", tabId: 1 });
+  assert.strictEqual(first, second);
+  await tick();
+  const snapshot = port.sent.find((x) => x.type === "snapshot");
+  port.onMessage.fire({ type: "snapshot", id: snapshot.id, data: {} });
+  await tick();
+  const asks = m.natives.at(-1).sent.filter((x) => x.type === "report");
+  assert.strictEqual(asks.length, 1);
+  m.helperSays({ type: "report", id: asks[0].id, path: "p" });
+  same(await first, { path: "p" });
+});
+
+test("a report says why it wasn't saved: no helper, an old helper, or the helper's own reason", async () => {
+  const gone = load({ nativeFails: true });
+  gone.tab(1, "someone");
+  vm.runInContext("helper.missing = true", gone.context);
+  assert.match((await gone.ask({ type: "report", kind: "ads", tabId: 1 })).error, /^Report not saved \| .*isn't installed/);
+
+  const { m, port } = await watching();
+  up(m, "2.0.0");
+  assert.match((await m.ask({ type: "report", kind: "ads", tabId: 1 })).error, /Helper 2\.0\.0 can't save reports/);
+
+  up(m, "2.0.1");
+  const { reply } = await reported(m, port, "ads", () => ({ error: "Report not saved | The report couldn't be written: disk full" }));
+  same(reply, { error: "Report not saved | The report couldn't be written: disk full" });
+});
+
+test("a page that doesn't answer still gets its report, without the page's part", async () => {
+  const { m } = await watching();
+  up(m, "2.0.1");
+  vm.runInContext("SNAPSHOT_WAIT_MS", m.context); // (exists)
+  const asked = m.ask({ type: "report", kind: "ads", tabId: 1 });
+  await new Promise((r) => setTimeout(r, 1700)); // past the page's time to answer
+  const ask = m.natives.at(-1).sent.find((x) => x.type === "report");
+  assert.strictEqual(ask.state.page, null);
+  m.helperSays({ type: "report", id: ask.id, path: "p" });
+  same(await asked, { path: "p" });
+});
+
+test("what Twitch's player did goes into the ad blocker's log, only with the ad blocker on", async () => {
+  const { m } = await watching();
+  const listener = m.browser.runtime.onMessage.listeners[0];
+  listener({ type: "media-note", text: "video waiting t=1.00" }, { tab: { id: 1 } });
+  let log = await m.ask({ type: "adblock-log" });
+  assert.ok(log.some((line) => line.endsWith("tab 1: Player: video waiting t=1.00")));
+  await m.ask({ type: "toggle-adblock", tabId: 1 });
+  listener({ type: "media-note", text: "video stalled" }, { tab: { id: 1 } });
+  log = await m.ask({ type: "adblock-log" });
+  assert.ok(!log.some((line) => line.includes("video stalled")));
+});
+
+test("a helper too old for reports, started by the press, is refused as soon as it says which it is", async () => {
+  const { m } = await watching();
+  const asked = m.ask({ type: "report", kind: "ads", tabId: 1 });
+  await tick();
+  up(m, "2.0.0");
+  const reply = await asked;
+  assert.match(reply.error, /^Report not saved \| Helper 2\.0\.0 can't save reports/);
+  assert.ok(!m.natives.at(-1).sent.some((x) => x.type === "report"));
+});
+
+test("a helper slow to say which it is is asked all the same: an old one's own answer refuses the report at once, "
+  + "said once, in the hub's note only", async () => {
+  const { m, port } = await watching();
+  vm.runInContext("helper.lastVersion = '2.0.0'", m.context); // the last helper seen (the user may have updated since)
+  const asked = m.ask({ type: "report", kind: "ads", tabId: 1 });
+  let ask = null;
+  for (let i = 0; i < 50 && !ask; i++) { // (it waits up to 3 s for a hello that doesn't come)
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const snapshot = port.sent.find((x) => x.type === "snapshot" && !x.answered);
+    if (snapshot) {
+      snapshot.answered = true;
+      port.onMessage.fire({ type: "snapshot", id: snapshot.id, data: {} });
+    }
+    ask = m.natives.at(-1).sent.find((x) => x.type === "report");
+  }
+  assert.ok(ask, "the report was asked");
+  // (helpers before 2.0.1 give their errors no id)
+  m.helperSays({ type: "error", about: "report", text: "Mor's helper doesn't know 'report', update it" });
+  assert.match((await asked).error, /^Report not saved \| Helper 2\.0\.0 can't save reports/);
+  assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).helper.lastError, null);
+});
+
+test("an error with an id answers only its own question: two reports waiting, one fails, the other is saved", async () => {
+  const { m, port } = await watching();
+  up(m, "2.0.1");
+  vm.runInContext("tabs.get(1).sid = 's1'", m.context);
+  const music = m.ask({ type: "report", kind: "music", tabId: 1 });
+  const ads = m.ask({ type: "report", kind: "ads", tabId: 1 });
+  await tick();
+  for (const snapshot of port.sent.filter((x) => x.type === "snapshot")) {
+    port.onMessage.fire({ type: "snapshot", id: snapshot.id, data: {} });
+  }
+  await tick();
+  const [askMusic, askAds] = ["music", "ads"].map((kind) =>
+    m.natives.at(-1).sent.find((x) => x.type === "report" && x.kind === kind));
+  m.helperSays({ type: "error", about: "report", id: askMusic.id, text: "Mor's helper ran into an error: KeyError: x" });
+  m.helperSays({ type: "report", id: askAds.id, path: "C:/u/Mor/reports/r ads" });
+  same(await music, { error: "Report not saved | Mor's helper ran into an error: KeyError: x" });
+  same(await ads, { path: "C:/u/Mor/reports/r ads" });
+});
+
+test("an error the helper says about nothing waiting shows in the hub for a while only", async () => {
+  const { m } = await watching();
+  up(m, "2.0.1");
+  m.helperSays({ type: "error", about: "filter-start", text: "Mor's helper ran into an error: OSError: x" });
+  assert.match((await m.ask({ type: "hub-state", tabId: 1 })).helper.lastError, /OSError/);
+  vm.runInContext("helper.lastErrorAt -= 30000", m.context); // half a minute later
+  assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).helper.lastError, null);
+});
+
+test("the ad blocker's log doesn't start a helper the last one of which was too old to keep it", async () => {
+  const m = load();
+  vm.runInContext("helper.lastVersion = '2.0.0'; noteAds(1, 'a line'); sendAdLog()", m.context);
+  assert.strictEqual(m.natives.length, 0);
+});
+
+test("an ad blocker report is of the stream the hub's ad line is about: the small player on another page", async () => {
+  const { m } = await watching();
+  up(m, "2.0.1");
+  // tab 2: Twitch's directory, the stream of "other" playing on in the small player in its corner
+  const second = m.tab(2, null);
+  m.usher(2, "other");
+  await finish(m.filters.at(-1), Playlists.master("https://euc1.playlist.ttvnw.net/v1/playlist/mini.m3u8"));
+  await finish(m.playlist(2, "https://euc1.playlist.ttvnw.net/v1/playlist/mini.m3u8"), Playlists.media("o", 5, "llll", false));
+  const asked = m.ask({ type: "report", kind: "ads", tabId: 2 });
+  await tick();
+  const snapshot = second.sent.find((x) => x.type === "snapshot");
+  assert.ok(snapshot, "the small player's page is the one asked");
+  second.onMessage.fire({ type: "snapshot", id: snapshot.id, data: {} });
+  await tick();
+  const ask = m.natives.at(-1).sent.find((x) => x.type === "report");
+  assert.strictEqual(ask.state.adblock.sessions[0].channel, "other");
+  m.helperSays({ type: "report", id: ask.id, path: "p" });
+  await asked;
+});
+
+test("a report finds the helper missing only when it tries to start it: it says so, the helper isn't installed",
+  async () => {
+    const gone = load({ nativeFails: true });
+    gone.tab(1, "someone");
+    assert.match((await gone.ask({ type: "report", kind: "ads", tabId: 1 })).error, /^Report not saved \| .*isn't installed/);
+  });
+
+test("an error about another question leaves the list of VPN servers waiting for its own answer", async () => {
+  const { m } = await watching();
+  up(m, "2.0.1");
+  const listed = m.ask({ type: "servers" });
+  await tick();
+  m.helperSays({ type: "error", about: "report", id: 99, text: "Mor's helper ran into an error: KeyError: x" });
+  m.helperSays({ type: "servers", servers: ["a"], inUse: null, error: null });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify((await listed).servers)), ["a"]);
+});
+
+test("an old helper's error about the server list answers it, and is said there only", async () => {
+  const { m } = await watching();
+  up(m, "2.0.1");
+  const listed = m.ask({ type: "servers" });
+  await tick();
+  m.helperSays({ type: "error", about: "servers", text: "Mor's helper ran into an error: OSError: x" });
+  assert.match((await listed).error, /OSError/);
+  assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).helper.lastError, null);
+});
+
+test("the ad blocker's restart goes to the tab, keeps an unlocked stream unlocked, and its answer reaches the hub",
+  async () => {
+    const { m, port } = await watching();
+    vm.runInContext("decided.set(1, 'someone'); vpnTabs.set(1, { channel: 'someone' })", m.context);
+    vm.runInContext("blockers.get(1).restart()", m.context);
+    assert.ok(port.sent.some((x) => x.type === "restart-player"));
+    assert.strictEqual(vm.runInContext("decided.has(1)", m.context), false, "its new list of qualities is unlocked again");
+    port.onMessage.fire({ type: "player-restart", ok: false, why: "Twitch's player wasn't found" });
+    assert.match((await m.ask({ type: "hub-state", tabId: 1 })).ads.problem, /^Sound may lag \| .*wasn't found$/);
+    port.onMessage.fire({ type: "player-restart", ok: true, how: "setSrc" });
+    assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).ads.problem, null);
+  });
+
+test("a stream that wasn't unlocked is left to pass as it is when the player starts again", async () => {
+  const { m } = await watching();
+  vm.runInContext("decided.set(1, 'someone'); vpnTabs.delete(1)", m.context);
+  vm.runInContext("blockers.get(1).restart()", m.context);
+  assert.strictEqual(vm.runInContext("decided.get(1)", m.context), "someone");
+});
+
+test("a restart where Mor's page script doesn't run (an embedded player) is said, not skipped", async () => {
+  const { m } = await watching();
+  vm.runInContext("tabs.delete(1); blockers.get(1).restart()", m.context);
+  assert.match(vm.runInContext("blockers.get(1).status().problem", m.context), /^Sound may lag \| .*embedded/);
+});
+
+test("a restart that didn't happen puts the unlock's decision back, so later asks of the page pass as before",
+  async () => {
+    const { m, port } = await watching();
+    vm.runInContext("decided.set(1, 'someone'); vpnTabs.set(1, { channel: 'someone' })", m.context);
+    vm.runInContext("blockers.get(1).restart()", m.context);
+    port.onMessage.fire({ type: "player-restart", ok: false, why: "Twitch's player wasn't found" });
+    assert.strictEqual(vm.runInContext("decided.get(1)", m.context), "someone");
+  });
+
+test("a Twitch tab that can't be told to restart counts as a restart that didn't happen", async () => {
+  const { m, port } = await watching();
+  port.postMessage = () => { throw new Error("gone"); };
+  vm.runInContext("blockers.get(1).restart()", m.context);
+  assert.match(vm.runInContext("blockers.get(1).status().problem", m.context), /didn't answer$/);
+});
+
+test("an old helper's error about adding or removing a VPN server answers it", async () => {
+  const { m } = await watching();
+  up(m, "2.0.1");
+  for (const about of ["server-add", "server-remove"]) {
+    const asked = m.ask(about === "server-add" ? { type: about, name: "a", text: "b" } : { type: about, name: "a" });
+    await tick();
+    m.helperSays({ type: "error", about, text: `Mor's helper ran into an error: ${about}` });
+    assert.match((await asked).error, new RegExp(about));
+  }
 });

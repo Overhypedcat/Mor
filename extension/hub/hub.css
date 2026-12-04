@@ -70,13 +70,15 @@ h2 { font-size: 13px; font-weight: 650; margin: 0; }
 .dot.good { background: var(--good); }
 .dot.bad { background: var(--error); }
 
-.retry {
+.retry, .report {
   flex: none; display: flex; align-items: center; gap: 4px; height: 28px; min-width: 28px; padding: 0 6px;
   border: 0; border-radius: 9px; background: var(--hover); color: var(--text); cursor: pointer; font: inherit;
 }
-.retry svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-.retry:hover:not(:disabled) { background: var(--accent); }
-.retry:disabled { color: var(--muted); cursor: default; }
+.retry svg, .report svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.retry:hover:not(:disabled), .report:hover:not(:disabled) { background: var(--accent); }
+.retry:disabled, .report:disabled { color: var(--muted); cursor: default; }
+.report-note { margin: 6px 2px 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.report-note.bad { color: var(--error); }
 .retry span:empty { display: none; }
 
 .alert { margin: 0 0 10px; padding: 10px 12px; border-radius: var(--radius-small); background: #3a1d23; color: var(--error); overflow-wrap: anywhere; }

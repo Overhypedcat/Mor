@@ -21,25 +21,46 @@ const vpnTabs = new Map(); // tabId -> {channel, port (socks), server, extra}
 const PLAYLIST_URLS = ["*://*.ttvnw.net/*.m3u8*", "*://*.live-video.net/*.m3u8*"];
 const AD_REQUEST_MS = 4000; // how long one of the ad blocker's own asks may take
 const AD_LOG_LINES = 1500;
+const AD_LOG_SEND_MS = 2000; // lines go to the helper's log in batches
+const AD_LOG_AT_ONCE = 400;
+const AD_LOG_START_MS = 60000;
+const AD_LOG_HELPER = "2.0.1"; // the first helper that keeps them
 const RELOAD_WAIT_MS = 6000;
 const STREAM_PLAYING_MS = 6000; // a stream being played asks for a playlist every ~2 seconds
 const blockers = new Map(); // tabId -> the tab's ad blocker (background/adblock.js)
+const recentPlaylists = new Map(); // tabId -> its latest playlists as Twitch sent them and as served, for a report
+const KEPT_PLAYLISTS = 30;
+const PLAYLIST_CHARS = 8000; // of each, kept for a report
+const pageWaiters = new Map(); // snapshot id -> resolve: a page asked how it is now, for a report
+let nextSnapshot = 1;
+const SNAPSHOT_WAIT_MS = 1500;
+const REPORT_WAIT_MS = 20000;
+const REPORT_HELPER = "2.0.1"; // the first helper that saves reports
+const reportsRunning = new Map();
+const LAST_ERROR_KEPT_MS = 30000; // how long the hub shows something the helper said went wrong
+const HELLO_WAIT_MS = 3000; // a report waits this long at most for a helper just started to say which it is // "ads" or "music" -> the report being made (a second press waits for it)
 const adLog = []; // what the ad blockers did lately
-let adLogDetailed = false; // every playlist gets its lines in the log (debugAdLog)
+const adLogUnsent = []; // lines the helper's log doesn't have yet
+let adLogTimer = null;
+let adLogStarted = Number.NEGATIVE_INFINITY; // when the helper was last started to take the log's lines
+let adLogDetailed = true; // every playlist gets its lines in the log (storage debugAdLog: false switches it off)
+let noAdFreeCopies = false; // for trying it out: every ask for an ad-free stream fails (debugAdNoCopy)
 let fakeAdSegments = 0; // for trying it out: this many of each playlist's newest segments are made an ad (debugFakeAd)
 // tabId -> the channel whose stream the unlock already decided on, in the page that's open: later playlist asks for
 // it (an ad blocker's backup streams, the player starting over) go through untouched, never held up
 const decided = new Map();
+const restartUndo = new Map(); // tabId -> what decided held before restartPlayer cleared it, until the tab answers
 
 // settings
 
 async function loadSettings() {
-  const saved = await browser.storage.local.get(["filterOn", "unlock", "adblock", "debugFakeAd", "debugAdLog"]);
+  const saved = await browser.storage.local.get(["filterOn", "unlock", "adblock", "debugFakeAd", "debugAdLog", "debugAdNoCopy"]);
   if (Array.isArray(saved.filterOn)) settings.filterOn = saved.filterOn;
   if (typeof saved.unlock === "boolean") settings.unlock = saved.unlock;
   if (typeof saved.adblock === "boolean") settings.adblock = saved.adblock;
   fakeAdSegments = Number(saved.debugFakeAd) || 0;
-  adLogDetailed = Boolean(saved.debugAdLog);
+  adLogDetailed = saved.debugAdLog !== false; // (on unless switched off: the log file is what a problem is read from)
+  noAdFreeCopies = Boolean(saved.debugAdNoCopy);
 }
 
 function saveSettings() {
@@ -52,7 +73,10 @@ const helper = {
   port: null,
   error: null, // why it isn't connected, as the hub shows it
   hello: null, // what it said it has
-  lastError: null, // the latest thing it said went wrong
+  lastVersion: null, // the version the last helper said it was
+  lastError: null, // the latest thing it said went wrong (shown for LAST_ERROR_KEPT_MS, then gone by itself)
+  lastErrorAt: 0,
+  asking: new Map(), // id of a question waiting for its answer -> the question's type (an error about it answers it)
   servers: null, // {servers, inUse}
   waiting: new Map(), // unlock id -> resolve
   serverWaiters: [],
@@ -104,6 +128,8 @@ const helper = {
       this.error = `Couldn't reach Mor's helper: ${error.message}`;
       return false;
     }
+    // (the ad blocker's log lines keep it too: while a stream plays the extension has its log to hand over, and
+    // it goes IDLE_MS after the stream stops)
     if (message.type !== "heard") this.touch();
     return true;
   },
@@ -131,11 +157,14 @@ const helper = {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.waiting.delete(id);
+        this.asking.delete(id);
         resolve({ error: "Helper timeout | Mor's helper didn't answer in time" });
       }, timeout);
-      this.waiting.set(id, (reply) => { clearTimeout(timer); resolve(reply); });
+      this.waiting.set(id, (reply) => { clearTimeout(timer); this.asking.delete(id); resolve(reply); });
+      this.asking.set(id, message.type);
       if (!this.post({ ...message, id })) {
         this.waiting.delete(id);
+        this.asking.delete(id);
         clearTimeout(timer);
         resolve({ error: helperProblem(this.error || "Mor's helper isn't running") });
       }
@@ -188,6 +217,7 @@ function onHelperMessage(message) {
   switch (message.type) {
     case "hello":
       helper.hello = message;
+      helper.lastVersion = message.version; // (kept after the helper is let go)
       break;
     case "status": {
       const tab = tabs.get(sids.get(message.sid));
@@ -207,6 +237,7 @@ function onHelperMessage(message) {
       }
       break;
     }
+    case "report":
     case "unlock": {
       const resolve = helper.waiting.get(message.id);
       helper.waiting.delete(message.id);
@@ -220,10 +251,28 @@ function onHelperMessage(message) {
       break;
     case "tunnel":
       break;
-    case "error":
-      helper.lastError = message.text;
-      for (const resolve of helper.serverWaiters.splice(0)) resolve({ servers: [], error: message.text });
+    case "error": {
+      // (the list of VPN servers is answered by an error only about it: helpers before 2.0.1 give theirs no id)
+      const aboutServers = message.id == null && ["servers", "server-add", "server-remove"].includes(message.about);
+      const servers = aboutServers ? helper.serverWaiters.splice(0) : [];
+      for (const resolve of servers) resolve({ servers: [], error: message.text });
+      // A question it couldn't handle is answered with that, not left to its time running out: the one with the
+      // error's id, or (helpers before 2.0.1 send none) every one of its type.
+      const answered = message.id != null ? (helper.asking.has(message.id) ? [message.id] : [])
+        : [...helper.asking].filter(([, type]) => type === message.about).map(([id]) => id);
+      for (const id of answered) {
+        const resolve = helper.waiting.get(id);
+        helper.waiting.delete(id);
+        helper.asking.delete(id);
+        if (resolve) resolve({ error: message.text });
+      }
+      // (what answered a question is said where it was asked, not twice)
+      if (!servers.length && !answered.length) {
+        helper.lastError = message.text;
+        helper.lastErrorAt = Date.now();
+      }
       break;
+    }
     default:
       break;
   }
@@ -328,6 +377,16 @@ function onTabMessage(tabId, tab, message) {
     case "audio":
       tab.audio = message.problem || null;
       break;
+    case "player-restart": {
+      restartAnswered(tabId, Boolean(message.ok), message.why || "no reason given", message.how);
+      break;
+    }
+    case "snapshot": {
+      const resolve = pageWaiters.get(message.id);
+      pageWaiters.delete(message.id);
+      if (resolve) resolve(message.data);
+      break;
+    }
     case "retry": // the retry button in the player's controls
       if (tab.sid === message.sid) retryFilter(tab);
       break;
@@ -389,6 +448,7 @@ browser.tabs.onRemoved.addListener((tabId) => {
   tabs.delete(tabId);
   decided.delete(tabId);
   blockers.delete(tabId);
+  recentPlaylists.delete(tabId);
   leaveTunnel(tabId);
 });
 
@@ -558,15 +618,18 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
   filter.onstop = async () => {
     const bytes = join(parts);
     let served = null;
+    let text = null;
     try {
-      const text = new TextDecoder().decode(bytes);
+      text = new TextDecoder().decode(bytes);
       if (isPlaylist(text)) { // (anything else is Twitch saying no: handed on as it is)
-        const out = await blocker.process(url, fakeAdSegments > 0 ? MorHls.fakeAd(text, fakeAdSegments) : text);
+        if (fakeAdSegments > 0) text = MorHls.fakeAd(text, fakeAdSegments);
+        const out = await blocker.process(url, text);
         if (out !== text) served = out;
       }
     } catch (error) {
       blocker.report("failed", error.message);
     }
+    keepPlaylist(details.tabId, url, text, served);
     try {
       filter.write(served == null ? bytes : new TextEncoder().encode(served));
       filter.close();
@@ -580,6 +643,14 @@ browser.webRequest.onBeforeRequest.addListener(
   () => (settings.adblock ? { cancel: true } : {}),
   { urls: MorAdblock.BLOCKED_HOSTS.flatMap((host) => [`*://${host}/*`, `*://*.${host}/*`]) }, ["blocking"]);
 
+function keepPlaylist(tabId, url, text, served) {
+  let kept = recentPlaylists.get(tabId);
+  if (!kept) recentPlaylists.set(tabId, (kept = []));
+  kept.push({ at: localTime(new Date()), url: url.slice(0, 200), got: text == null ? null : text.slice(0, PLAYLIST_CHARS),
+    served: served == null ? "(as Twitch sent it)" : served.slice(0, PLAYLIST_CHARS) });
+  if (kept.length > KEPT_PLAYLISTS) kept.shift();
+}
+
 function isPlaylist(text) {
   return text.trimStart().startsWith("#EXTM3U");
 }
@@ -587,13 +658,146 @@ function isPlaylist(text) {
 function noteAds(tabId, text) {
   adLog.push(`${new Date().toISOString().slice(11, 23)} tab ${tabId}: ${text}`);
   if (adLog.length > AD_LOG_LINES) adLog.splice(0, adLog.length - AD_LOG_LINES);
+  // also into a log file on the PC (adblock.log, kept by the helper), where a problem can be read back from
+  adLogUnsent.push(`${localTime(new Date())} tab ${tabId}: ${text}`); // (when it happened, not when it's written)
+  if (adLogUnsent.length > AD_LOG_LINES) adLogUnsent.splice(0, adLogUnsent.length - AD_LOG_LINES);
+  if (adLogTimer == null) adLogTimer = setTimeout(sendAdLog, AD_LOG_SEND_MS);
+}
+
+// A moment as the log file says it: the PC's own date and time, to the millisecond.
+function localTime(at) {
+  const two = (n) => String(n).padStart(2, "0");
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:`
+    + `${two(at.getMinutes())}:${two(at.getSeconds())}.${String(at.getMilliseconds()).padStart(3, "0")}`;
+}
+
+// Hands the lines not yet in the ad blocker's log file to the helper. A helper that isn't installed, or is from before it
+// kept them (2.0.1), gets none: the lines wait (the newest AD_LOG_LINES) for one that does.
+function sendAdLog() {
+  adLogTimer = null;
+  if (adLogUnsent.length === 0 || helper.missing) return;
+  if (!helper.hello) {
+    // (its hello says which helper it is; started at most once a minute for this, so a helper that can't start
+    // isn't started again and again, and never when the last one seen was too old to keep the lines)
+    if (helper.lastVersion && Mor.helperOutdated(helper.lastVersion, AD_LOG_HELPER)) return;
+    if (!helper.port && Date.now() - adLogStarted >= AD_LOG_START_MS) {
+      adLogStarted = Date.now();
+      helper.connect();
+    }
+    if (helper.port) adLogTimer = setTimeout(sendAdLog, AD_LOG_SEND_MS);
+    return;
+  }
+  if (Mor.helperOutdated(helper.hello.version, AD_LOG_HELPER)) return;
+  const lines = adLogUnsent.splice(0, AD_LOG_AT_ONCE);
+  if (!helper.post({ type: "log", lines })) adLogUnsent.unshift(...lines);
+  else if (adLogUnsent.length > 0) adLogTimer = setTimeout(sendAdLog, 0);
+}
+
+// A report of how the ad blocker or the music filter stands now, saved by the helper on this PC (Mor\reports), for
+// when one of them fails: -> {path} or {error}. A press while one is being made gets that one.
+function report(kind, askedFor) {
+  if (reportsRunning.has(kind)) return reportsRunning.get(kind);
+  const made = makeReport(kind, kind === "ads" ? adsTab(askedFor) : hubTabId(askedFor))
+    .catch((error) => ({ error: `Report not saved | ${error.message}` }))
+    .finally(() => reportsRunning.delete(kind));
+  reportsRunning.set(kind, made);
+  return made;
+}
+
+async function makeReport(kind, tabId) {
+  const missing = { error: "Report not saved | Reports are saved by Mor's helper, which isn't installed" };
+  const tooOld = (version) => ({ error: `Report not saved | Helper ${version} can't save reports: run Install Mor.cmd from the latest release` });
+  if (helper.missing) return missing;
+  if (!helper.hello) {
+    // (started, or starting: which helper it is decides whether it can save a report)
+    if (!helper.port) helper.connect();
+    for (let waited = 0; !helper.hello && helper.port && waited < HELLO_WAIT_MS; waited += 100) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (helper.missing) return missing;
+  }
+  // (a helper that hasn't said which it is yet is asked all the same: one too old answers at once that it can't)
+  if (helper.hello && Mor.helperOutdated(helper.hello.version, REPORT_HELPER)) return tooOld(helper.hello.version);
+  const tab = tabs.get(tabId);
+  const state = {
+    kind, made: new Date().toString(), mor: browser.runtime.getManifest().version,
+    helper: helper.hello ? helper.hello.version : null, firefox: typeof navigator === "undefined" ? null : navigator.userAgent,
+    settings: { adblock: settings.adblock, unlock: settings.unlock, filterOn: tab ? filterOn(tab.channel) : null,
+      fakeAdSegments, noAdFreeCopies, detailedLog: adLogDetailed },
+    tab: tab ? { id: tabId, channel: tab.channel, hevc: tab.hevc, sid: tab.sid, filter: tab.filter, audio: tab.audio,
+      unlock: tab.unlock } : null,
+    page: tab ? await askPage(tab) : null,
+  };
+  let lines = [];
+  if (kind === "ads") {
+    const blocker = blockers.get(tabId);
+    state.adblock = blocker ? blocker.snapshot() : null;
+    state.playlists = (recentPlaylists.get(tabId) || []).slice();
+    lines = adLog.slice();
+  }
+  const reply = await helper.ask({ type: "report", kind, sid: kind === "music" && tab ? tab.sid : null, state, lines },
+    REPORT_WAIT_MS);
+  if (reply.error && reply.error.includes("doesn't know 'report'")) {
+    return tooOld(helper.hello ? helper.hello.version : helper.lastVersion || "older than 2.0.1");
+  }
+  if (reply.error) return { error: reply.error.includes(" | ") ? reply.error : `Report not saved | ${reply.error}` };
+  return { path: reply.path };
+}
+
+// How the page stands now (content/twitch.js), or null when it doesn't answer in time.
+function askPage(tab) {
+  const id = nextSnapshot++;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pageWaiters.delete(id);
+      resolve(null);
+    }, SNAPSHOT_WAIT_MS);
+    pageWaiters.set(id, (data) => { clearTimeout(timer); resolve(data); });
+    try {
+      tab.port.postMessage({ type: "snapshot", id });
+    } catch (error) {
+      pageWaiters.delete(id);
+      clearTimeout(timer);
+      resolve(null);
+    }
+  });
+}
+
+// Starts Twitch's player in the tab again (content/player-restart.js), after an ad break answered with an
+// ad-free copy. The 1440p unlock decides on its new list of qualities again, as on a new page, so it stays unlocked.
+function restartPlayer(tabId, blocker) {
+  if (blockers.get(tabId) !== blocker) return; // (the tab's ad blocker was dropped since: its retries end here)
+  const tab = tabs.get(tabId);
+  if (!tab) {
+    blocker.restarted(false, "Mor's page script isn't running where this stream plays (a player embedded in another site?)");
+    return;
+  }
+  // (put back if the player doesn't start again: then no new list comes, and later asks of the page pass as before)
+  if (vpnTabs.has(tabId) && decided.has(tabId)) {
+    restartUndo.set(tabId, decided.get(tabId));
+    decided.delete(tabId);
+  }
+  try {
+    tab.port.postMessage({ type: "restart-player" });
+  } catch (error) {
+    restartAnswered(tabId, false, "the Twitch tab didn't answer");
+  }
+}
+
+// The tab's answer to restartPlayer.
+function restartAnswered(tabId, ok, why, how) {
+  const undo = restartUndo.get(tabId);
+  restartUndo.delete(tabId);
+  if (!ok && undo !== undefined && !decided.has(tabId)) decided.set(tabId, undo);
+  const blocker = blockers.get(tabId);
+  if (blocker) blocker.restarted(ok, why, how);
 }
 
 function blockerFor(tabId) {
   let blocker = blockers.get(tabId);
   if (!blocker) {
     blocker = new MorAdblock.Blocker({ http: adHttp, log: (text) => noteAds(tabId, text),
-      changed: () => tellAds(tabId), detailed: () => adLogDetailed });
+      changed: () => tellAds(tabId), detailed: () => adLogDetailed, restart: () => restartPlayer(tabId, blocker) });
     blockers.set(tabId, blocker);
     // (a request can come in after its tab closed, when nothing would take its blocker away again)
     const made = blocker;
@@ -620,6 +824,7 @@ function tellAds(tabId) {
 // the cache, each given up after REQUEST_MS.
 const adHttp = {
   async request(url, init, signal) {
+    if (noAdFreeCopies) throw new Error("switched off for a test (debugAdNoCopy)");
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), AD_REQUEST_MS);
     const stop = () => controller.abort();
@@ -695,7 +900,8 @@ function switchedOff(own) {
 browser.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   if (changes.debugFakeAd) fakeAdSegments = Number(changes.debugFakeAd.newValue) || 0;
-  if (changes.debugAdLog) adLogDetailed = Boolean(changes.debugAdLog.newValue);
+  if (changes.debugAdLog) adLogDetailed = changes.debugAdLog.newValue !== false;
+  if (changes.debugAdNoCopy) noAdFreeCopies = Boolean(changes.debugAdNoCopy.newValue);
 });
 
 // the hub
@@ -718,12 +924,17 @@ function hubTabId(tabId) {
 // tab whose stream plays on with no channel page open (Twitch's small player in the corner of another page).
 function adsStatus(askedFor, tabId) {
   if (!settings.adblock) return null;
+  const id = adsTab(askedFor, tabId);
+  return blockers.has(id) ? blockers.get(id).status() : null;
+}
+
+// The tab whose ad blocker the hub speaks of (and an ad blocker report is of).
+function adsTab(askedFor, tabId = hubTabId(askedFor)) {
   const watching = (id) => blockers.has(id) && blockers.get(id).isWatching();
   // (another tab's only when the hub has no channel page to be about: its other cards are about tabId)
   const channelPage = tabs.has(tabId) && tabs.get(tabId).channel;
   const pick = [askedFor, tabId, ...(channelPage ? [] : blockers.keys())].find(watching);
-  if (pick != null) return blockers.get(pick).status();
-  return blockers.has(tabId) ? blockers.get(tabId).status() : null;
+  return pick != null ? pick : tabId;
 }
 
 // Starts a tab's page again, and waits until it has loaded (or RELOAD_WAIT_MS, whichever is first): what asked for it
@@ -758,7 +969,8 @@ async function hubState(askedFor) {
   } catch (error) { /* the tab is gone */ }
   return {
     tabId,
-    helper: { connected: Boolean(helper.port && helper.hello), error: helper.error, lastError: helper.lastError,
+    helper: { connected: Boolean(helper.port && helper.hello), error: helper.error,
+      lastError: Date.now() - helper.lastErrorAt < LAST_ERROR_KEPT_MS ? helper.lastError : null,
       missing: Boolean(helper.missing),
       version: helper.hello ? helper.hello.version : null, tunnel: helper.hello ? helper.hello.tunnel : null,
       javascript: helper.hello ? helper.hello.javascript : null },
@@ -781,8 +993,15 @@ browser.runtime.onConnect.addListener((port) => {
   port.onDisconnect.addListener(() => { helper.hubOpen -= 1; helper.touch(); });
 });
 
-browser.runtime.onMessage.addListener((message) => {
+browser.runtime.onMessage.addListener((message, sender) => {
   switch (message.type) {
+    case "media-note": // what Twitch's player did with the stream (content/media-watch.js), for the ad blocker's log
+      if (settings.adblock && sender && sender.tab && typeof message.text === "string") {
+        noteAds(sender.tab.id, `Player: ${message.text.slice(0, 600)}`);
+      }
+      return undefined;
+    case "report":
+      return report(message.kind === "music" ? "music" : "ads", message.tabId);
     case "hub-state":
       return hubState(message.tabId);
     case "helper-check": // the setup card's "Check again": the helper may have just been installed

@@ -6,6 +6,7 @@ The tab subtracts; this side never holds up the sound.
 """
 import base64
 import logging
+import math
 import threading
 import time
 
@@ -14,6 +15,7 @@ import numpy as np
 from mor_helper.musicfilter import relay, songs, status, unnamed
 
 CHUNK = 512 * 1024  # bytes of a song's copy per message: native messages to Firefox stay under 1 MB
+REPORT_S = 60  # seconds of the stream's sound a report carries
 WATCH_S = 0.01  # how often the Tracker's .playing is looked at, to tell the tab as soon as it changes
 log = logging.getLogger("mor.filter")
 
@@ -50,6 +52,7 @@ class FilterSession:
         """send(message dict) goes to the extension; budget is Shazam's, shared by every tab (one connection)."""
         self.sid, self.send = sid, send
         self.heard = relay.Heard()
+        self.recent = relay.Heard(seconds=REPORT_S)  # the last minute of the stream, for a report
         self.teller = status.Server(self._tell)
         self.tracker = tracker_factory(self.heard, library or songs.Library(), self.teller.set, self.teller.report,
                                        on_ready=self.teller.ready, on_step=self.teller.step,
@@ -119,7 +122,39 @@ class FilterSession:
 
     def hear(self, data):
         """Mono float32 samples from the tab, base64: every sample the tab's filter took in, in order."""
-        self.heard.add(np.frombuffer(base64.b64decode(data), "<f4"))
+        samples = np.frombuffer(base64.b64decode(data), "<f4")
+        self.heard.add(samples)
+        self.recent.add(samples)
+
+    def snapshot(self):
+        """How this tab's filter stands now, for a report: plain data."""
+        t = self.tracker
+        now = t.clock() if callable(getattr(t, "clock", None)) else time.monotonic()
+        playing = t.playing
+        retry = getattr(t, "retry", None)
+
+        def ahead(at):
+            return round(at - now, 2) if isinstance(at, (int, float)) and math.isfinite(at) else None
+        return {
+            "sid": self.sid, "heard_seconds": round(self.recent.total / relay.RATE, 1),
+            "playing": None if playing is None else {
+                "song": str(playing.song), "copy": playing.video_id, "offset": int(playing.offset),
+                "round": playing.round},
+            "sent_copy": self.sent_copy, "round": getattr(t, "round", None), "misses": getattr(t, "misses", None),
+            "retry": None if not retry else [str(retry[0]), retry[1]],
+            "avoid": list(t.avoid) if getattr(t, "avoid", None) else None,
+            "unusable": {str(k): str(v) for k, v in (getattr(t, "unusable", None) or {}).items()},
+            "mismatched": sorted(str(s) for s in (getattr(t, "mismatched", None) or ())),
+            "shazam_refused": getattr(t, "refused", None), "too_many_in_a_row": getattr(t, "limited", None),
+            "ask_in_s": ahead(getattr(t, "ask_at", None)), "shazam_free_in_s": ahead(getattr(t, "shazam_after", None)),
+            "routine": getattr(t, "routine", None), "stopped": self.stopped.is_set(),
+        }
+
+    def last_minute(self):
+        """(the last minute of the stream's sound as the tab's filter took it in, or less when less came)"""
+        length = min(self.recent.total, len(self.recent.buffer))
+        sound, _ = self.recent.latest(length) if length else (None, 0)
+        return sound
 
     def retry(self):
         self.tracker.retry_soon()

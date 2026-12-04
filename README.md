@@ -1,30 +1,36 @@
 <p align="center"><img src="extension/icons/mor.svg" width="96" alt="Mor logo: a purple smiley"></p>
 
-# Mor: Twitch ad blocker, music filter and 1440p unlock for Firefox
+# Mor: Twitch ad blocker, music remover and 1440p unlock for Firefox
 
-**Mor is a Firefox extension for Twitch.** It keeps ads out of live streams without reloading the player. It removes
-the music a streamer plays from a live stream's sound, so you hear their voice and the game without the songs. It
-also unlocks Twitch's region-locked **1440p** (Enhanced Broadcasting) streams through your own VPN, for the stream
-you're watching only.
+**Mor is a free, open-source Firefox extension for Twitch** with three features:
 
-Everything is controlled from Mor's button in the Firefox toolbar.
+- **Twitch ad blocker**: blocks pre-roll and mid-roll ads on Twitch live streams. The stream keeps playing through
+  the ad break, without a purple screen or a "commercial break in progress" pause.
+- **Music remover**: removes the music a streamer plays from the live stream's sound, so you hear their voice and the
+  game without the songs.
+- **1440p unlock**: plays Twitch's region-locked **1440p** (Enhanced Broadcasting, HEVC) streams through your own
+  VPN, for the stream you're watching only.
+
+Everything is controlled from Mor's button in the Firefox toolbar. Mor works alongside 7TV, BetterTTV and
+FrankerFaceZ.
 
 ## Features
 
-### Ad blocker: Twitch live streams without ads
+### Twitch ad blocker: live streams without pre-rolls or ad breaks
 
 - On from the start, for every channel; switched from Mor's toolbar button. It needs nothing but the extension.
   Switching it starts the stream you're watching again, so the player gets its video one way from the start.
 - Pre-rolls and ad breaks never reach the player. While Twitch plays an ad, the same stream keeps playing from an
-  ad-free copy, and goes back to the normal one when the break is over. The player isn't reloaded for an ad, so the
-  stream doesn't restart or go black.
+  ad-free copy, and goes back to the normal one when the break is over. The player isn't reloaded during the break,
+  so the stream doesn't stop or go black. When the break is over, Twitch's player (not the page) starts again once,
+  a moment of loading, so the stream's sound stays in step with its picture after the switch back.
 - A small label at the top left of the player says so while it happens: "Blocking ads (720p)", with the quality the
   ad-free copy plays in. That quality can be lower than the one you chose until the break ends.
-- When Twitch has no ad-free copy to give, the ad's part of the stream is cut out instead, and the player waits for
-  the stream to go on ("Blocking ads").
+- When Twitch has no ad-free copy to give, the ad plays as Twitch sent it, and Mor's hub says why ("Ad not
+  blocked"). The stream itself keeps playing.
 - Twitch's banner and display ads on the page are refused.
 
-### Music filter: remove songs from Twitch streams
+### Music remover: take the songs out of a Twitch stream's sound
 
 - Off until you switch it on for a channel from Mor's toolbar button while you watch it. Mor remembers the channels
   you've switched on, and keeps working while the Twitch tab is in the background.
@@ -35,7 +41,7 @@ Everything is controlled from Mor's button in the Firefox toolbar.
   in red; hover over it for the whole story.
 - A retry button beside that text looks for the song again when it isn't being removed.
 
-### 1440p unlock: watch region-locked 1440p Twitch streams
+### 1440p unlock: watch region-locked 1440p Twitch streams in Firefox
 
 - Twitch offers its 1440p (HEVC) copies only to logged-in viewers in some countries. With a WireGuard VPN server you
   add (a free Proton VPN server works), the stream plays in Twitch's own player with the 1440p quality available:
@@ -52,6 +58,9 @@ Mor's toolbar button opens its hub:
 - **Ad blocker**: on or off for all channels, and what it's doing in the stream you're watching: "Waiting for
   stream", "No ads so far", "Blocking ads (720p)", how many ad breaks it has blocked, or what went wrong and why.
 - **Music filter**: on or off for the channel you're watching, what the filter is doing, and the retry button.
+- A **report** button (a flag) beside the ad blocker's and the music filter's status: press it when one of them fails
+  you, and Mor saves a report of that moment on your PC. The hub says where (`Mor\reports\...`); send that folder
+  along with a problem report on GitHub.
 - **1440p unlock**: on or off for all channels. When it's on, Mor checks each live stream as it starts and shows
   whether it's playing a locked quality through the VPN. Under **VPN servers** are the servers Mor tries, in order;
   **Add servers** opens a page to add `.conf` files.
@@ -84,7 +93,9 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    order of preference whose playlist has no ad.
 4. The player gets that playlist's pieces in place of the ad's, numbered on from the ones it already has, so it
    plays on without a restart. Pieces of a moment it has already played are left out.
-5. If every copy has the ad, the ad's pieces are left out and the player waits for the stream's next ones.
+5. While the copies are still being asked for (a few seconds at most), the ad's pieces are held back, unless that
+   would leave the player with nothing to play (an ad at the stream's start). If every copy has
+   the ad, or Twitch refuses them, the ad's pieces go to the player as Twitch sent them.
 6. Two playlists in a row without ad pieces end the break: the player gets Twitch's own playlist again, shifted to
    the numbers it has reached.
 
@@ -108,11 +119,23 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    player and sends only that tab's Twitch video requests through the tunnel.
 3. The tunnel stops when you leave the stream or close Firefox.
 
+### Logs and reports
+
+- The helper writes what the music filter does, step by step, to `helper.log`, and what the ad blocker does, playlist
+  by playlist, to `adblock.log`, both in `%LOCALAPPDATA%\Mor` and kept to a few MB each. The ad blocker's log also
+  says what Twitch's player does with the stream it gets: where its newest sound and picture are, how far apart they
+  are, what it has buffered, and when it waits or stalls.
+- A report is a folder in `%LOCALAPPDATA%\Mor\reports`: `report.json` (how the extension, the page, the player and
+  the helper stood at that moment, and the last playlists Twitch sent and the player got), `log.txt` (what led up to
+  it) and, for the music filter, `stream.wav` (the last minute of the stream's sound as the filter took it in). The
+  latest 20 reports are kept.
+
 ### Components
 
 - `extension/`: the Firefox extension (JavaScript, Manifest V2). `lib/hls.js` reads and rewrites Twitch's playlists
   and `background/adblock.js` is the ad blocker built on it; `audio/filter-worklet.js` removes the song in the tab;
-  `content/` runs in the Twitch page (the sound's path, the texts on the player); `background/main.js` connects the
+  `content/` runs in the Twitch page (the sound's path, the texts on the player, and `media-watch.js`, which notes
+  what the player does with the stream for the log); `background/main.js` connects the
   tabs, the hub and the helper, puts the ad blocker in the way of each tab's playlists and does the 1440p unlock;
   `hub/` is the toolbar popup.
 - `helper/`: the helper (Python). `mor_helper/musicfilter/` recognizes, fetches and lines up the songs (Shazam through
@@ -139,8 +162,11 @@ Everything Mor keeps stays on your PC. There's no Mor account, no Mor server, no
   delete the folder.
 - **What's kept on disk**: clean song copies for the music filter in `%LOCALAPPDATA%\Mor\music` (at most 1 GB, the
   oldest removed first), the tunnel program in `%LOCALAPPDATA%\Mor\bin`, a short helper log in
-  `%LOCALAPPDATA%\Mor\helper.log`, and the last 20 clips of stream sound that Shazam couldn't name in
-  `%LOCALAPPDATA%\Mor\unnamed` (about 10 MB at most).
+  `%LOCALAPPDATA%\Mor\helper.log`, what the ad blocker did in the streams you watched in
+  `%LOCALAPPDATA%\Mor\adblock.log` (a few MB at most), the last 20 clips of stream sound that Shazam couldn't name in
+  `%LOCALAPPDATA%\Mor\unnamed` (about 10 MB at most), and the reports you save from the hub in
+  `%LOCALAPPDATA%\Mor\reports` (the latest 20, a music filter's with a minute of the stream's sound). Mor sends none
+  of these anywhere.
 - **Permissions the extension asks for**: Twitch's sites (to hear and filter the player's sound, and to read and
   rewrite its playlists), proxy (to send only that tab's Twitch video through the VPN), cookies (to read the Twitch login cookie),
   native messaging (to talk to the helper), and storage (your on/off choices).
@@ -205,7 +231,9 @@ helper\.venv\Scripts\python extension\tests\fixtures\make_filter_fixture.py   # 
 - **The ad blocker depends on how Twitch delivers ads.** When Twitch changes how it marks ads or hands out streams,
   ads can get through until Mor is updated; Mor's hub says so ("Needs an update") when it sees a playlist it can't
   read. A stream in another tab that was already playing when the ad blocker was switched on, or when Mor was
-  installed or updated, has its ads cut out rather than replaced until its page is loaded again.
+  installed or updated, gets its ads as Twitch sends them until its page is loaded again.
+- **Logs and reports need the helper.** The helper writes them; with the add-on store's extension alone, without the
+  helper, the ad blocker works but keeps no log, and the report button says the helper is missing.
 - **Some songs won't be removed.** Niche songs that Shazam doesn't know, or that aren't on YouTube Music or YouTube in
   the version the streamer plays (remixes, sped-up versions, live versions), stay audible. Mor says so on the player
   when it happens.

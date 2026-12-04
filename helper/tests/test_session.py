@@ -36,6 +36,20 @@ class SessionTests(unittest.TestCase):
         np.testing.assert_array_equal(sound, [0, 1, 2, 3, 4])
         self.assertEqual(start, 0)
 
+    def test_a_report_gets_the_last_minute_of_sound_and_how_the_filter_stands(self):
+        self.assertIsNone(self.session.last_minute())
+        for part in (np.ones(48000 * 50, "<f4"), np.full(48000 * 20, 2, "<f4")):
+            self.session.hear(base64.b64encode(part.tobytes()).decode())
+        sound = self.session.last_minute()
+        self.assertEqual(len(sound), 48000 * 60)
+        self.assertEqual((sound[0], sound[-1]), (1, 2))  # the latest minute, in order
+        song = Song("k1", "Title", "Artist")
+        self.session.tracker.playing = relay.Playing(song, np.zeros((2, 4), np.int16), None, -4, "vid1", 2)
+        snap = self.session.snapshot()
+        self.assertEqual(snap["heard_seconds"], 70.0)  # (all it took in, of which a report has the last minute)
+        self.assertEqual((snap["playing"]["copy"], snap["playing"]["offset"], snap["playing"]["round"]), ("vid1", -4, 2))
+        self.assertFalse(snap["stopped"])
+
     def test_a_stopped_filter_gives_up_its_turn_for_shazam(self):
         budget = relay.Budget(lambda: 0.0)
         session = FilterSession("t", self.sent.append, budget, library=object(), tracker_factory=FakeTracker)

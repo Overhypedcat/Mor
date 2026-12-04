@@ -10,30 +10,46 @@ mor-twitch (or "mor" if it's free)
 
 ## Summary (250 characters at most)
 
-Removes the music streamers play from Twitch streams, keeping their voice and the game, and unlocks region-locked
-1440p streams through your own VPN. Needs Mor's small helper on your Windows PC (free, from GitHub).
+Twitch ad blocker that keeps live streams playing through ad breaks, removes the music streamers play from the
+stream's sound, and unlocks region-locked 1440p streams through your own VPN. Free and open source.
 
 ## Description
 
-Mor is a Firefox extension for Twitch with two features:
+Mor is a free, open-source Firefox extension for Twitch with three features: a Twitch ad blocker, a music remover
+and a 1440p unlock. Everything is controlled from Mor's toolbar button.
 
-**Music filter: remove songs from Twitch streams**
+**Twitch ad blocker: no pre-roll or mid-roll ads**
+Mor blocks the video ads Twitch puts into live streams. While Twitch plays an ad, the same stream keeps playing from
+an ad-free copy Twitch hands out to its other players, and switches back when the break is over, with the player
+started again once so the sound stays in step. No purple screen, no "commercial break in progress", no page reload. A small label on the player says when it's happening. It works on every
+channel, needs only the extension, and leaves the page itself alone, so 7TV, BetterTTV and FrankerFaceZ keep working.
+
+**Music remover: take the songs out of a Twitch stream**
 Mor recognizes the song a streamer is playing (Shazam), fetches its clean copy from YouTube Music or YouTube, finds
 exactly where in the song the stream is, and subtracts the song from the stream's sound as it plays, matching the
-streamer's volume and EQ. The streamer's voice, the game and alerts stay. Switch it on per channel
-from Mor's toolbar button. What it's doing shows in Twitch's player controls, with a button to look for the song again.
+streamer's volume and EQ. The streamer's voice, the game and alerts stay. Switch it on per channel. What it's doing
+shows in Twitch's player controls, with a button to look for the song again.
 
 **1440p unlock: watch region-locked 1440p Twitch streams**
-Twitch offers its 1440p (Enhanced Broadcasting) copies only in some countries. Mor asks Twitch for the stream through
-a WireGuard VPN server you add (a free Proton VPN server works) and plays it in Twitch's own player, with 1440p
-available in its quality menu. Only that tab's Twitch video goes through the VPN, and only while you watch.
+Twitch offers its 1440p (Enhanced Broadcasting, HEVC) copies only in some countries. Mor asks Twitch for the stream
+through a WireGuard VPN server you add (a free Proton VPN server works) and plays it in Twitch's own player, with
+1440p in its quality menu. Only that tab's Twitch video goes through the VPN, and only while you watch.
 
-**Mor needs its helper.** The work is done by a small helper program on your PC (Windows 10 and 11), which Firefox
-starts only while Mor needs it. It has no window and stops when you leave Twitch or close Firefox. Install it once:
-download Mor from https://github.com/Overhypedcat/Mor/releases/latest (Source code zip), unzip it, and double-click
-Install Mor.cmd. Mor's toolbar button shows these steps when the helper is missing.
+**When something fails**
+Mor's toolbar button says what each feature is doing and, when something goes wrong, why. A report button saves the
+moment on your PC (state, recent log, and for the music remover the last minute of the stream's sound), to look at or
+attach to a problem report on GitHub.
+
+**The helper (music remover and 1440p unlock)**
+The music remover and the 1440p unlock work through a small helper program on your PC (Windows 10 and 11), which
+Firefox starts only while Mor needs it. It has no window and stops when you leave Twitch or close Firefox. Install it
+once: download Mor from https://github.com/Overhypedcat/Mor/releases/latest (Source code zip), unzip it, and
+double-click Install Mor.cmd. Mor's toolbar button shows these steps when the helper is missing. The ad blocker works
+without it.
 
 **Heads-up**
+- When Twitch has no ad-free copy to give, the ad plays and Mor says why. When Twitch changes how it delivers ads,
+  some can get through until Mor is updated.
 - Some songs won't be removed: niche songs Shazam doesn't know, or versions YouTube doesn't have (remixes, sped-up or
   live versions). Mor says so when it happens.
 - Loud music can leave faint traces, since Twitch re-encodes each stream's sound.
@@ -41,10 +57,11 @@ Install Mor.cmd. Mor's toolbar button shows these steps when the helper is missi
   install it. The full source is on GitHub.
 
 **Privacy:** nothing about you is collected. Short clips of the stream's sound go to Shazam to name songs; songs are
-searched and downloaded from YouTube; everything else (your VPN files, your Twitch login, song copies) stays on your
-PC. No account, no analytics, no telemetry.
+searched and downloaded from YouTube; the ad blocker asks Twitch for its ad-free copies without your login. Everything
+else (your VPN files, your Twitch login, song copies, logs and reports) stays on your PC. No account, no analytics,
+no telemetry.
 
-Works alongside Twitch ad blockers and 7TV. Open source (MIT): https://github.com/Overhypedcat/Mor
+Open source (MIT): https://github.com/Overhypedcat/Mor
 
 ## Categories
 
@@ -69,9 +86,9 @@ Paste the text of PRIVACY.md (https://github.com/Overhypedcat/Mor/blob/main/PRIV
 
 ## Screenshots (with captions)
 
-1. `screenshot-1-filtering.png`: Removing a song and playing 1440p through a VPN server, from Mor's toolbar button.
+1. `screenshot-1-working.png`: Blocking an ad break, removing a song and playing 1440p through a VPN server, from Mor's toolbar button.
 2. `screenshot-2-servers.png`: Your VPN servers, tried in order, with a step-by-step guide to adding Proton VPN ones.
-3. `screenshot-3-setup.png`: Without its helper, Mor shows how to install it.
+3. `screenshot-3-setup.png`: The ad blocker works with the extension alone; for the rest, Mor shows how to install its helper.
 
 ## Icon
 
@@ -89,17 +106,24 @@ the open-source wireproxy, checked against its published SHA-256). Without the h
 how to install it (hub setup card) and does nothing else.
 
 What each permission is for:
-- `nativeMessaging`: the helper (song recognition and lining up; the VPN tunnel).
+- `nativeMessaging`: the helper (song recognition and lining up; the VPN tunnel; writing the logs and the reports
+  the user saves).
 - `webRequest`, `webRequestBlocking` on usher.ttvnw.net: the 1440p unlock reads Twitch's stream playlist and, when
   the user's VPN offers more qualities, replaces it with the one fetched through the VPN (`filterResponseData`).
+- `webRequest`, `webRequestBlocking` on Twitch's live playlists (`*.ttvnw.net`, `*.live-video.net`): the ad blocker
+  reads each media playlist and, during an ad break, serves the player the same stream's ad-free playlist instead
+  (`filterResponseData`); requests to Twitch's own ad server (`ads.twitch.tv`) are cancelled. When a break answered
+  that way is over, a content script starts Twitch's player again once (its own React component's `setSrc`, as
+  7TV's "Restart player" button), so the sound is in step with the picture after the switch back.
 - `proxy`: only the tab playing an unlocked stream has its `*.ttvnw.net` / `*.live-video.net` requests sent to the
   helper's local SOCKS tunnel (127.0.0.1); everything else goes direct.
 - `cookies` (twitch.tv): reads Twitch's own `auth-token` cookie for the one request the unlock makes to Twitch through
   the VPN; never stored.
-- `storage`: the user's per-channel filter choices and the unlock switch.
+- `storage`: the user's per-channel filter choices and the ad blocker's and the unlock's switches.
 - `tabs`: which Twitch tab the hub is about; reloading a stream when the unlock is switched.
-- Host permissions twitch.tv, ttvnw.net, live-video.net: the content script on Twitch (it routes the player's sound
-  through the AudioWorklet that removes the song) and the requests above.
+- Host permissions twitch.tv, ttvnw.net, live-video.net: the content scripts on Twitch (the player's sound through
+  the AudioWorklet that removes the song; the ad blocker's label on the player; `media-watch.js`, which only reads the
+  times of the pieces the player hands its MediaSource, for the ad blocker's log) and the requests above.
 
 Data collection (`websiteContent`): short clips of the Twitch stream's sound are sent to Shazam to recognize songs
 (by the helper). Nothing else leaves the user's PC except to the services listed in the privacy policy.

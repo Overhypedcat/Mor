@@ -35,8 +35,14 @@ Nothing else is sent anywhere.
   missed can be looked into. They are never sent anywhere again.
 - **Your choices:** which channels you switched the music filter on for, and whether the ad blocker and the 1440p
   unlock are on, kept in Firefox's storage for the extension.
-- **The ad blocker's notes:** what it did in the streams you watched lately (channel names, playlist addresses,
-  what was blocked), kept in memory only while Firefox runs, never written to disk or sent anywhere.
+- **The ad blocker's log:** what it did in the streams you watched (channel names, playlist addresses, what was
+  blocked, and how Twitch's player handled the stream), kept in `%LOCALAPPDATA%\Mor\adblock.log` (a few MB at most;
+  the oldest part is removed first), for you to read or to send along with a problem report if you choose to. It is
+  never sent anywhere by Mor.
+- **Reports you save:** only when you press a report button in Mor's hub, a folder in `%LOCALAPPDATA%\Mor\reports`
+  with how Mor and the Twitch page stood at that moment (the page's address and channel, Mor's state, the last
+  playlists, the recent log) and, for the music filter, the last minute of the stream's sound. The latest 20 are
+  kept. They are never sent anywhere by Mor; you choose whether to send one along with a problem report.
 
 ## Removing it
 

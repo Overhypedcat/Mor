@@ -233,8 +233,34 @@
       onCopyPart(message);
     } else if (message.type === "playing" && message.sid === sid && node) {
       node.port.postMessage({ type: "playing", seq: message.seq, playing: message.playing });
+    } else if (message.type === "snapshot") { // for a report: how the page is now
+      tell({ type: "snapshot", id: message.id, data: snapshot() });
+    } else if (message.type === "restart-player") { // an ad break's end: Twitch's player starts again, in step
+      const page = window.wrappedJSObject || window;
+      const video = watchedVideo();
+      const done = MorPlayerRestart.restart(video && (video.wrappedJSObject || video), page,
+        typeof cloneInto === "function" ? cloneInto : undefined);
+      tell({ type: "player-restart", ok: done.ok, why: done.why || null, how: done.how || null });
     }
   });
+
+  function snapshot() {
+    let media = null;
+    try {
+      media = typeof MorMediaWatch !== "undefined" && MorMediaWatch.snapshot ? MorMediaWatch.snapshot() : null;
+    } catch (error) {
+      media = { error: error.message };
+    }
+    return {
+      url: location.href, channel, filterWanted: wanted, sid, audioProblem, filterState, ads,
+      sound: { context: context ? context.state : null, rate: context ? context.sampleRate : null, ran, couldnt,
+        inFrame: Boolean(frame), frameLost, filterNode: Boolean(node),
+        copy: copy ? { id: copy.id, got: copy.got, parts: copy.parts } : null,
+        video: video ? { readyState: video.readyState, paused: video.paused, muted: video.muted, volume: video.volume,
+          currentTime: video.currentTime } : null },
+      media,
+    };
+  }
 
   // The sound's start tried again now (a click on the page, the retry button), not at its next time.
   function startAgain() {
@@ -307,16 +333,21 @@
   }
 
   // the ad blocker's banner, at the top left of the player it's blocking an ad in
-  function showBanner() {
-    const text = AdBanner.textAt(ads, Date.now());
-    if (!text && !banner) return;
-    if (!banner) banner = new AdBanner.Banner();
-    const v = text ? Mor.streamVideo([...document.querySelectorAll("video")].map((video) => {
+  // The video of the stream being watched (Mor.streamVideo), or null.
+  function watchedVideo() {
+    return Mor.streamVideo([...document.querySelectorAll("video")].map((video) => {
       const r = video.getBoundingClientRect();
       const player = video.closest("[data-a-player-type]");
       return { video, area: r.width * r.height, playing: !video.paused && video.readyState >= 2,
         type: player ? player.getAttribute("data-a-player-type") : null };
-    })) : null;
+    }));
+  }
+
+  function showBanner() {
+    const text = AdBanner.textAt(ads, Date.now());
+    if (!text && !banner) return;
+    if (!banner) banner = new AdBanner.Banner();
+    const v = text ? watchedVideo() : null;
     const container = v && (v.closest(".video-player__container") || v.parentElement);
     banner.show(container, text, container ? headerReach(container) : 0);
   }

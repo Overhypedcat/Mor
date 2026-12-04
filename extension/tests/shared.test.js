@@ -195,3 +195,16 @@ test("the ad blocker's banner goes on the stream being watched, not on a preview
   assert.strictEqual(Mor.streamVideo([v("a", 10, false, "site"), v("b", 20, false, null)]), "b"); // nothing plays
   assert.strictEqual(Mor.streamVideo([]), null);
 });
+
+test("where a report was saved is said from Mor's own folder on", () => {
+  assert.strictEqual(Mor.reportPlace("C:\\Users\\a\\AppData\\Local\\Mor\\reports\\20261204-101010 ads"),
+    "Mor\\reports\\20261204-101010 ads");
+  assert.strictEqual(Mor.reportPlace("/tmp/elsewhere/r"), "/tmp/elsewhere/r");
+});
+
+test("an ad that played is said first, with the breaks blocked under it", () => {
+  assert.deepStrictEqual(Mor.adsText(true, { activity: "An ad played", breaks: 2, problem: null, banner: null }),
+    { text: "An ad played", detail: "2 ad breaks blocked", kind: "" });
+  assert.deepStrictEqual(Mor.adsText(true, { activity: "Ad break over", breaks: 2, problem: null, banner: null }),
+    { text: "2 ad breaks blocked", detail: null, kind: "" });
+});
