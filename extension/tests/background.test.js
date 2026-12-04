@@ -697,3 +697,43 @@ test("the ad blocker: switched off, another tab that can't be started again is n
   same(unhandled, []);
   assert.strictEqual(state.adblockOn, false);
 });
+
+test("the ad blocker and the 1440p unlock together: an ad in the unlocked stream is replaced by a copy fetched directly", async () => {
+  const m = load();
+  m.tab(1, "someone");
+  m.fetch = async (url, init) => {
+    m.fetched.push(`${init.method} ${url}`);
+    const answer = (text, status = 200) => ({ status, text: async () => text });
+    if (init.method === "POST" && init.body.includes('"playerType":"site"')) {
+      return answer(JSON.stringify({ data: { streamPlaybackAccessToken: { value: "v", signature: "sig-site" } } }));
+    }
+    if (url.includes("sig=sig-site")) return answer(Playlists.master(OTHER_1080));
+    if (url === OTHER_1080) return answer(Playlists.media("site", 101, "llll", false));
+    return answer("no", 403);
+  };
+  // the unlock swaps the tunnel's list of qualities in: 1440p (HEVC) and 1080p, at addresses of the tunnel's own
+  const vpn1440 = "https://euc1.playlist.ttvnw.net/v1/playlist/vpn-1440.m3u8";
+  const vpn1080 = "https://euc1.playlist.ttvnw.net/v1/playlist/vpn-1080.m3u8";
+  const tunnel = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=2560x1440,CODECS="hev1.1.6.L150.90,mp4a.40.2",'
+    + 'FRAME-RATE=60.000,IVS-NAME="1440p60"\n' + vpn1440 + "\n"
+    + '#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,CODECS="avc1.64002A,mp4a.40.2",FRAME-RATE=60.000,'
+    + 'IVS-NAME="1080p60"\n' + vpn1080 + "\n";
+  m.usher(1, "someone");
+  await answerUnlock(m, tunnel);
+  assert.strictEqual(await finish(m.filters[0], Playlists.master(OWN_1080)), tunnel);
+  assert.strictEqual(m.route(1, vpn1440).type, "socks"); // the player's video goes through the tunnel
+
+  // the ad blocker knows the stream by the tunnel's addresses, the ones the player asks for
+  const clean = Playlists.media("n", 100, "llll", false);
+  assert.strictEqual(await finish(m.playlist(1, vpn1440), clean), clean);
+  const out = await finish(m.playlist(1, vpn1440), Playlists.media("n", 102, "llaa", true));
+  assert.ok(out.includes("/site/"), out); // the ad-free copy's video in the ad's place
+  assert.ok(!out.includes("stitched-ad"), out);
+  const state = await m.ask({ type: "hub-state", tabId: 1 });
+  assert.strictEqual(state.ads.banner, "Blocking ads (1080p)"); // the nearest quality an ordinary viewer gets
+  assert.strictEqual(state.tab.unlock.via, true); // the unlock stays as it was
+  // its own asks carry no tab: never through the tunnel, never looked at again
+  assert.ok(m.fetched.some((line) => line.endsWith(OTHER_1080)));
+  assert.strictEqual(m.route(-1, OTHER_1080).type, "direct");
+  assert.strictEqual(m.playlist(-1, OTHER_1080), null);
+});
