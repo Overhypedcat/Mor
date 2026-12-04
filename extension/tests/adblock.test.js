@@ -588,8 +588,39 @@ test("the ad is cut out when every player type has it, and the player waits on w
   c.now += 2000;
   assert.strictEqual(await c.poll(NATIVE_1080, media("n", 104, "aaaa", true)), out);
   assert.strictEqual(c.status().banner, "Ad cut out, waiting", "the picture stands still: said");
+  assert.strictEqual(c.status().onPlayer, true, "the one state the player shows");
   assert.notStrictEqual(c.status().activity, MorAdblock.AD_PLAYED);
   assert.match(c.status().problem, /^No ad-free copy \| .*other players had the ad as well/, "the hub says why it waits");
+});
+
+test("the player's label shows from the first poll the picture waits on, and goes with the first that it doesn't", async () => {
+  const c = await watching();
+  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
+  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
+  const changes = c.changes;
+  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
+  assert.strictEqual(c.status().onPlayer, true, "on the very poll the ad is held back");
+  assert.strictEqual(c.status().bannerUntil, c.now + 5000, "paused, the label goes 5 s after the last poll");
+  assert.ok(c.changes > changes, "the tab is told at once");
+  // a copy turns up: the label goes on that poll, the hub says the copy plays
+  c.backupHasAds("site@android", false);
+  c.now += 5000; // (past the wait between searches)
+  await c.poll(NATIVE_1080, media("n", 104, "llaa", true));
+  assert.strictEqual(c.status().onPlayer, false);
+  assert.match(c.status().banner, /^Blocking ads \(/);
+});
+
+test("the player's label goes as soon as the stream plays on, before the break is counted over", async () => {
+  const c = await watching();
+  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
+  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
+  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
+  assert.strictEqual(c.status().onPlayer, true);
+  const changes = c.changes;
+  c.now += 2000;
+  await c.poll(NATIVE_1080, media("n", 104, "llll", false)); // the ad gone: the picture moves again
+  assert.strictEqual(c.status().onPlayer, false);
+  assert.ok(c.changes > changes, "the tab is told at once");
 });
 
 test("a pre-roll with no ad-free stream reaches the player, never an empty playlist", async () => {
@@ -1285,7 +1316,8 @@ test("a new stream's list of qualities starts the status afresh", async () => {
     Playlists.master("https://weaver.example/another-1080.m3u8"));
 
   status = c.status();
-  assert.deepStrictEqual(status, { activity: MorAdblock.WATCHING, problem: null, banner: null, bannerUntil: 0, breaks: 0 });
+  assert.deepStrictEqual(status, { activity: MorAdblock.WATCHING, problem: null, banner: null, bannerUntil: 0,
+    onPlayer: false, breaks: 0 });
   assert.deepStrictEqual(c.problems(), []);
   assert.strictEqual(c.changes, told + 1);
 });

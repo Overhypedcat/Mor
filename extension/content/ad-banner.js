@@ -13,7 +13,7 @@ const AdBanner = (() => {
       position: absolute; top: calc(var(--below, 0px) + clamp(6px, 1.2cqw, 14px)); left: clamp(6px, 1.2cqw, 14px);
       max-width: calc(100% - 2 * clamp(6px, 1.2cqw, 14px)); box-sizing: border-box;
       padding: 0.3em 0.75em; border-radius: 0.75em; background: rgba(0, 0, 0, 0.86); color: #fff;
-      font: 500 clamp(11px, 1.35cqw, 18px)/1.35 Inter, "Roobert", "Helvetica Neue", Helvetica, Arial, sans-serif;
+      font: 500 clamp(10px, 0.95cqw, 13px)/1.35 Inter, "Roobert", "Helvetica Neue", Helvetica, Arial, sans-serif;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
       -webkit-font-smoothing: antialiased; user-select: none;
     }

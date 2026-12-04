@@ -428,7 +428,7 @@ test("the ad blocker: a playlist without ads goes to the player as Twitch sent i
   same(port.sent.filter((x) => x.type === "ads").at(-1), { type: "ads", banner: null, until: 0 });
 });
 
-test("the ad blocker: an ad stitched into the stream is replaced by the ad-free stream, and the tab shows the banner", async () => {
+test("the ad blocker: an ad stitched into the stream is replaced by the ad-free stream, the player shows nothing", async () => {
   const { m, port } = await watching();
   await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
   const served = await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llaa", true));
@@ -437,8 +437,7 @@ test("the ad blocker: an ad stitched into the stream is replaced by the ad-free 
   assert.ok(m.fetched.some((x) => x.startsWith("POST https://gql.twitch.tv/gql")));
   assert.ok(m.fetched.includes(`GET ${OTHER_1080}`));
   const told = port.sent.filter((x) => x.type === "ads").at(-1);
-  assert.strictEqual(told.banner, "Blocking ads (1080p)");
-  assert.ok(told.until > Date.now());
+  same(told, { type: "ads", banner: null, until: 0 }); // (the hub says it; the player only shows a wait)
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   assert.strictEqual(state.ads.activity, "Blocking ads (1080p)");
   const log = await m.ask({ type: "adblock-log" });

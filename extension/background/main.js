@@ -834,7 +834,8 @@ function tellAds(tabId) {
   const blocker = settings.adblock ? blockers.get(tabId) : null;
   const status = blocker ? blocker.status() : null;
   try {
-    tab.port.postMessage({ type: "ads", banner: status ? status.banner : null, until: status ? status.bannerUntil : 0 });
+    const shown = status && status.onPlayer;
+    tab.port.postMessage({ type: "ads", banner: shown ? status.banner : null, until: shown ? status.bannerUntil : 0 });
   } catch (error) { /* the page is going away */ }
 }
 

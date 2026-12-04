@@ -21,7 +21,7 @@ and a 1440p unlock. Everything is controlled from Mor's toolbar button.
 **Twitch ad blocker: no pre-roll or mid-roll ads**
 Mor blocks the video ads Twitch puts into live streams. While Twitch plays an ad, the same stream keeps playing from
 an ad-free copy Twitch hands out to its other players, and switches back when the break is over, with the player
-started again once so the sound stays in step. No purple screen, no "commercial break in progress", no page reload. A small label on the player says when it's happening. It works on every
+started again once so the sound stays in step. No purple screen, no "commercial break in progress", no page reload. Mor's toolbar button says when it's happening; a small label on the player shows only while the picture waits for an ad-free copy. It works on every
 channel, needs only the extension, and leaves the page itself alone, so 7TV, BetterTTV and FrankerFaceZ keep working.
 
 **Music remover: take the songs out of a Twitch stream**

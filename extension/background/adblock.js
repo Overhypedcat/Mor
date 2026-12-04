@@ -52,6 +52,8 @@ const MorAdblock = (() => {
   const WATCHING_MS = 6000; // a watched stream polls every ~2 seconds; quiet this long means none is open
   const QUALITY_LEFT_MS = 6000; // how long a quality can go without a poll before it counts as left
   const MAX_PREVIEW_VARIANTS = 500;
+  const CUT_WAITING = "Ad cut out, waiting"; // the picture waits for an ad-free copy: the only state on the player
+  const HELD_LABEL_MS = 5000; // the player's label goes this long after the last poll held (paused mid-break)
   const BANNER_MS = 15000; // the banner goes this long after the last poll that had an ad in it
   // A problem is shown this long after it last happened: one that goes on is said again with every poll or search,
   // one whose cause is gone clears by itself.
@@ -382,6 +384,8 @@ const MorAdblock = (() => {
       this.previewVariants = new Set(); // qualities of previews, oldest first
       this.activity = null;
       this.banner = null; // {text, until}
+      this.held = false; // the stream on screen's last poll held the ad back: its picture waits
+      this.heldAt = 0;
       this.bannerSession = null;
       this.problems = new Map(); // kind -> {detail, at}
       this.breaks = 0; // ad breaks blocked in the stream watched
@@ -412,8 +416,13 @@ const MorAdblock = (() => {
         this.activity = BREAK_LEFT;
       }
       const showing = this.banner !== null;
+      // (the player shows it only while its picture waits for an ad-free copy, from the first poll held to the
+      // first one not held: the user's choice, 2026-12-04; the hub says every state)
+      // (and on the player for only a little while after the last poll held: paused, the label doesn't linger)
+      const onPlayer = showing && this.held;
       return { activity: this.activity, problem, banner: showing ? this.banner.text : null,
-        bannerUntil: showing ? this.banner.until : 0, breaks: this.breaks };
+        bannerUntil: showing ? (onPlayer ? Math.min(this.banner.until, this.heldAt + HELD_LABEL_MS) : this.banner.until) : 0,
+        onPlayer, breaks: this.breaks };
     }
 
     report(kind, detail) {
@@ -685,7 +694,10 @@ const MorAdblock = (() => {
           searchNote = ` (searched ${this.clock() - searchStart}ms)`;
         }
       }
+      const wasHeld = this.held;
+      if (!session.quiet) this.held = false;
       const output = this.handleMediaPlaylist(session, url, body, playlist, backup, searchNote, waiting, why);
+      if (this.held !== wasHeld) this.changed(); // (the player's label comes and goes with this very poll)
       if (this.detailed()) this.log(`Served ${session.channel}: ${servedSummary(H.parseMedia(output, url))}`);
       return output;
     }
@@ -735,7 +747,11 @@ const MorAdblock = (() => {
         // (its segments are the player's already).
         if (!quality.adPlayed && stitcher.canHoldBack(playlist)) {
           // (the picture stands still meanwhile: said, so it isn't taken for a hang)
-          if (loud) this.blocking(qualityLabel(null), session, waiting ? "Blocking ads" : "Ad cut out, waiting");
+          if (loud) {
+            this.held = true;
+            this.heldAt = now;
+          }
+          if (loud) this.blocking(qualityLabel(null), session, CUT_WAITING);
           // (no search running: the hub says why the picture waits, until a copy is found or the break ends)
           if (loud && !waiting) this.report("backups", why);
           this.say(session, waiting ? "Looking for an ad-free stream, holding the ad back"

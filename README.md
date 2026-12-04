@@ -24,11 +24,12 @@ FrankerFaceZ.
   ad-free copy, and goes back to the normal one when the break is over. The player isn't reloaded during the break,
   so the stream doesn't stop or go black. When the break is over, Twitch's player (not the page) starts again once,
   a moment of loading, so the stream's sound stays in step with its picture after the switch back.
-- A small label at the top left of the player says so while it happens: "Blocking ads (720p)", with the quality the
-  ad-free copy plays in. That quality can be lower than the one you chose until the break ends.
+- Mor's hub says what the ad blocker is doing: "Blocking ads (720p)", with the quality the ad-free copy plays in.
+  That quality can be lower than the one you chose until the break ends.
 - When no copy Twitch gives is free of the ad for a moment, the ad is cut out and the picture waits on its last
-  frame while Mor looks again every few seconds; it plays on as soon as a copy turns up or the break ends. Mor's hub
-  says why ("No ad-free copy").
+  frame while Mor looks again every few seconds; it plays on as soon as a copy turns up or the break ends. A small
+  label at the top left of the player says "Ad cut out, waiting" meanwhile, so the still picture isn't taken for a
+  hang, and Mor's hub says why ("No ad-free copy").
 - Twitch's banner and display ads on the page are refused.
 
 ### Music remover: take the songs out of a Twitch stream's sound
