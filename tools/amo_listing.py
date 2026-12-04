@@ -54,12 +54,27 @@ def sections(text):
     return found
 
 
+def unwrap(text):
+    """listing.md's text as the store shows it: each paragraph, heading and list item on one line (the store keeps
+    every line break, so lines wrapped for an editor would break mid-sentence there)."""
+    out = []
+    for line in text.splitlines():
+        s = line.strip()
+        new = (not out or not s or not out[-1] or s.startswith("- ") or s.startswith("**")
+               or (out[-1].startswith("**") and out[-1].endswith("**")))  # (after a heading of its own)
+        if new:
+            out.append(s)
+        else:
+            out[-1] += " " + s
+    return "\n".join(out)
+
+
 def texts():
     s = sections((STORE / "listing.md").read_text(encoding="utf-8"))
     summary = " ".join(s["Summary (250 characters at most)"].split())
     if len(summary) > 250:
         raise SystemExit(f"the summary is {len(summary)} characters, 250 at most")
-    return {"summary": {LOCALE: summary}, "description": {LOCALE: s["Description"]}}
+    return {"summary": {LOCALE: summary}, "description": {LOCALE: unwrap(s["Description"])}}
 
 
 def captions():
