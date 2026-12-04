@@ -48,7 +48,7 @@ double-click Install Mor.cmd. Mor's toolbar button shows these steps when the he
 without it.
 
 **Heads-up**
-- When Twitch has no ad-free copy to give for a moment, the ad is cut out and the picture waits until one turns up or the break ends; only a pre-roll with no ad-free copy plays. Mor says why. When Twitch changes how it delivers ads,
+- When Twitch has no ad-free copy to give for a moment, the ad is cut out and the picture waits until one turns up or the break ends. Mor says why. When Twitch changes how it delivers ads,
   some can get through until Mor is updated.
 - Some songs won't be removed: niche songs Shazam doesn't know, or versions YouTube doesn't have (remixes, sped-up or
   live versions). Mor says so when it happens.
@@ -57,7 +57,7 @@ without it.
   install it. The full source is on GitHub.
 
 **Privacy:** nothing about you is collected. Short clips of the stream's sound go to Shazam to name songs; songs are
-searched and downloaded from YouTube; the ad blocker asks Twitch for its ad-free copies without your login. Everything
+searched and downloaded from YouTube; the ad blocker asks Twitch for its ad-free copies as the Twitch page does, sending Twitch only what the page sends it. Everything
 else (your VPN files, your Twitch login, song copies, logs and reports) stays on your PC. No account, no analytics,
 no telemetry.
 

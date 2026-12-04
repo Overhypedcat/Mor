@@ -352,16 +352,22 @@
     banner.show(container, text, container ? headerReach(container) : 0);
   }
 
-  // How far down Twitch's own header over the player (the channel's picture and name, in theatre mode and
-  // fullscreen, while the mouse is on the player) reaches from the player's top; 0 while it isn't shown.
+  // How far down Twitch's own things at the player's top left reach from the player's top: its header (the
+  // channel's picture and name, in theatre mode and fullscreen, while the mouse is on the player) and its "Includes
+  // Paid Promotion" notice; 0 while neither is shown.
   function headerReach(container) {
     const bar = container.querySelector(".top-bar");
-    if (!bar || !bar.querySelector('[class*="stream-info-card"]')) return 0;
-    for (let e = bar; e && e !== container; e = e.parentElement) {
+    const header = bar && bar.querySelector('[class*="stream-info-card"]') ? bar : null;
+    return Math.max(reach(container, header), reach(container, container.querySelector(".disclosure-card")));
+  }
+
+  function reach(container, element) {
+    if (!element) return 0;
+    for (let e = element; e && e !== container; e = e.parentElement) {
       const style = getComputedStyle(e);
       if (Number(style.opacity) === 0 || style.visibility === "hidden" || style.display === "none") return 0;
     }
-    return Math.max(0, Math.round(bar.getBoundingClientRect().bottom - container.getBoundingClientRect().top));
+    return Math.max(0, Math.round(element.getBoundingClientRect().bottom - container.getBoundingClientRect().top));
   }
 
   tell({ type: "page", channel: (channel = Mor.pageChannel(location.href)), hevc });

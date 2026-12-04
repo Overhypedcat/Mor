@@ -15,7 +15,11 @@ const MorAdblock = (() => {
   const failedSearch = (error) => `the search for an ad-free stream failed: ${error && error.message ? error.message : error}`;
 
   // Preference order: the types with the source quality first, then the 360p autoplay stream as the last resort.
-  const PLAYER_TYPES = ["site", "popout", "mobile_web", "embed", "autoplay"];
+  // The other players whose copies of the stream are asked for, the most wanted first; "@android" asks as Twitch's
+  // Android app. Purple AdBlock's measurements (docs/findings/2026-11-27-logged-in-backups.md, Firefox 161): at
+  // prerolls, and joining a running break, the web types all had the ad, while site@android (full quality, with the
+  // viewer's login) and picture-by-picture@android and autoplay (360p, without it) had none.
+  const PLAYER_TYPES = ["site@android", "site", "popout", "mobile_web", "embed", "picture-by-picture@android", "autoplay"];
   const FAILED_TYPE_RETRY_MS = 15000;
   const EMPTY_SEARCH_COOLDOWN_MS = 4000; // (user's choice, 2026-12-04: Twitch Morphed waits 10 s)
   // Twitch's player is started again once per break that an ad-free copy played in, and at most RESTARTS_KEPT times
@@ -44,6 +48,7 @@ const MorAdblock = (() => {
   const CONCURRENT_POLL_MS = 1000;
   const MOVED_AFTER_MS = 2500; // a stream's old address not polled this long has stopped: the stream moved
   const STANDALONE_MAX_IDLE_MS = 2 * 60 * 1000;
+  const PREWARM_DELAY_MS = 4000; // the other players' lists are asked for this long after a stream loads, if it plays
   const WATCHING_MS = 6000; // a watched stream polls every ~2 seconds; quiet this long means none is open
   const QUALITY_LEFT_MS = 6000; // how long a quality can go without a poll before it counts as left
   const MAX_PREVIEW_VARIANTS = 500;
@@ -86,14 +91,21 @@ const MorAdblock = (() => {
     return id;
   }
 
-  // the access token of a player type, asked for without the user's login
+  // the access token of a player type, asked for as the page asks for its own (its headers: tokenHeaders)
 
-  function tokenRequestBody(channel, playerType) {
+  // "site@android" -> {playerType: "site", platform: "android"}; autoplay is always asked as Android (360p).
+  function typeParts(type) {
+    const at = type.indexOf("@");
+    const playerType = at < 0 ? type : type.slice(0, at);
+    const platform = at < 0 ? (playerType === "autoplay" ? "android" : "web") : type.slice(at + 1);
+    return { playerType, platform };
+  }
+
+  function tokenRequestBody(channel, type) {
+    const { playerType, platform } = typeParts(type);
     return JSON.stringify({
       operationName: "PlaybackAccessToken",
-      // (the 360p autoplay stream is asked for as an Android client)
-      variables: { isLive: true, login: channel, isVod: false, vodID: "", playerType,
-        platform: playerType === "autoplay" ? "android" : "web" },
+      variables: { isLive: true, login: channel, isVod: false, vodID: "", playerType, platform },
       extensions: { persistedQuery: { version: 1, sha256Hash: TOKEN_QUERY_HASH } },
     });
   }
@@ -242,6 +254,8 @@ const MorAdblock = (() => {
       this.inAdBreak = false;
       this.copyServed = false; // an ad-free copy played in this break (Twitch's player starts again at its end)
       this.lastSeen = now;
+      this.loadedAt = now;
+      this.pendingMasters = new Map(); // player type -> its list of qualities being asked for ahead of a break
       this.lastVariantUrl = null; // the quality polled most recently
       this.aliases = new Map(); // addresses Twitch moved a quality to -> that quality's own address
       this.numbering = { sequenceOffset: 0, discontinuityOffset: 0 }; // shared by the stream's qualities
@@ -343,8 +357,16 @@ const MorAdblock = (() => {
     constructor({ http, clock = () => Date.now(), log = () => {}, changed = () => {},
       // (a browser's timers only work called as its own, not as this object's)
       timers = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (timer) => clearTimeout(timer) },
-      detailed = () => false, deviceId = randomDeviceId(), restart = () => {} }) {
+      detailed = () => false, deviceId = randomDeviceId(), restart = () => {}, pageHeaders = () => ({}),
+      prewarm = true }) {
       this.detailed = detailed;
+      // pageHeaders: () -> the headers of the page's own asks to Twitch's GQL (its device id, client version and
+      // session, integrity and, logged in, Authorization), sent with Mor's token asks too: with them Twitch hands
+      // out fewer copies with ads (Purple AdBlock, findings 2026-10-08-page-gql-headers, 2026-11-27-logged-in-backups)
+      this.pageHeaders = pageHeaders;
+      // prewarm: every other player's list of qualities is asked for when a stream loads, not when its first break
+      // starts (a token asked inside a break gets a preroll of its own)
+      this.prewarm = prewarm;
       // restart: () -> void, starts Twitch's player in the tab again (an ad break answered with an ad-free copy is
       // over: Twitch's web player lines its sound up with the picture only when it starts)
       this.restart = restart;
@@ -587,10 +609,10 @@ const MorAdblock = (() => {
       if (variants.length === 0) return; // not a list of qualities (the stream is offline, Twitch said no)
       // The same stream's list asked for again while it plays (the player does at its start, and so does another
       // ad blocker for its own ad-free streams): what the hub says of the stream stays.
-      let playing = false;
+      let playing = null;
       for (const known of this.sessionsByVariant.values()) {
         if (!known.standalone && known.channel === channel && known.lastVariantUrl != null
-          && now - known.lastSeen < WATCHING_MS) playing = true;
+          && now - known.lastSeen < WATCHING_MS && (!playing || known.lastSeen > playing.lastSeen)) playing = known;
       }
       // A list naming a playlist the player is on belongs to the stream it has: every quality in it goes on with
       // that stream's numbering, so a change of quality can't take the player's numbers back.
@@ -610,8 +632,19 @@ const MorAdblock = (() => {
       for (const variant of variants) this.sessionsByVariant.set(urlKey(variant.url), session);
       const qualities = variants.map((v) => `${v.resolution == null ? "audio" : v.resolution} ${v.codecs}`).join(", ");
       this.log(`Watching ${channel} as ${tokenPlayerType(url)}: ${qualities}`);
-      if (playing) return;
+      if (playing) {
+        // (Twitch's player started again, by Mor after a break or by another ad blocker: the other players' lists
+        // go on with the stream, so its next break doesn't have to ask for them inside the break)
+        if (playing !== session) {
+          for (const [type, master] of playing.backupMasters) {
+            if (!session.backupMasters.has(type)) session.backupMasters.set(type, master);
+          }
+          if (this.prewarm) this.prewarmBackups(session);
+        }
+        return;
+      }
       this.newStream();
+      if (this.prewarm) this.prewarmBackups(session);
       // (what the hub says starts afresh for this stream)
       this.activity = WATCHING;
       this.banner = null;
@@ -814,6 +847,30 @@ const MorAdblock = (() => {
     stopRestartRetry() {
       if (this.restartRetry) this.timers.clearTimeout(this.restartRetry.timer);
       this.restartRetry = null;
+    }
+
+    // Every other player's list of qualities for the stream, asked for as it loads (a token asked inside a break gets
+    // a preroll of its own: Purple AdBlock, findings 2026-10-08-backups-in-prerolls and 2026-10-09-prewarm-at-load);
+    // kept for its breaks in session.backupMasters.
+    // Asked a few seconds after the stream loads, and only if it is still played then: flicking through channels
+    // asks nothing extra.
+    prewarmBackups(session) {
+      this.timers.setTimeout(() => {
+        const now = this.clock();
+        if (![...this.sessionsByVariant.values()].includes(session) || session.lastSeen === session.loadedAt
+          || now - session.lastSeen > WATCHING_MS) return;
+        const types = PLAYER_TYPES.filter((type) => !session.backupMasters.has(type) && !session.pendingMasters.has(type));
+        if (types.length === 0) return;
+        this.log(`Asking Twitch's other players for ${session.channel} ahead of its ad breaks`);
+        for (const type of types) {
+          const pending = this.fetchMaster(session, type);
+          session.pendingMasters.set(type, pending);
+          pending.then((master) => {
+            if (!session.backupMasters.has(type)) session.backupMasters.set(type, master);
+          }, (error) => this.log(`Backup ${type} not had ahead: ${error.message}`))
+            .finally(() => session.pendingMasters.delete(type));
+        }
+      }, PREWARM_DELAY_MS);
     }
 
     // A new stream in the player (a new list of qualities): started afresh, its sound in step.
@@ -1091,7 +1148,20 @@ const MorAdblock = (() => {
         const fresh = master == null;
         if (fresh) {
           try {
-            master = await this.fetchMaster(session, playerType, signal);
+            // (one asked for ahead and still on its way is waited for, not asked again)
+            const pending = round === 0 ? session.pendingMasters.get(playerType) : null;
+            master = pending ? await untilAborted(pending, signal).catch(() => null) : null;
+            if (signal && signal.aborted) throw new Error("search over");
+            if (master == null) {
+              // (on its way, so asking ahead doesn't ask for it again)
+              const asking = this.fetchMaster(session, playerType, signal);
+              if (!session.pendingMasters.has(playerType)) {
+                session.pendingMasters.set(playerType, asking);
+                const forget = () => { if (session.pendingMasters.get(playerType) === asking) session.pendingMasters.delete(playerType); };
+                asking.then(forget, forget);
+              }
+              master = await asking;
+            }
           } catch (error) {
             attempt.failed = true;
             attempt.error = `${playerType}: ${error.message}`;
@@ -1135,8 +1205,12 @@ const MorAdblock = (() => {
       return attempt;
     }
 
+    tokenHeaders() {
+      return tokenHeaders(this.pageHeaders() || {}, this.deviceId);
+    }
+
     async fetchToken(channel, playerType, signal) {
-      const headers = { "Client-ID": CLIENT_ID, "X-Device-Id": this.deviceId, "Content-Type": "text/plain;charset=UTF-8" };
+      const headers = this.tokenHeaders();
       const response = await this.http.post(GQL_URL, headers, tokenRequestBody(channel, playerType), signal);
       if (response.status < 200 || response.status >= 300) return null;
       return parseToken(response.body);
@@ -1149,6 +1223,30 @@ const MorAdblock = (() => {
       if (response.status < 200 || response.status >= 300) throw new Error(`usher returned ${response.status}`);
       return response.body;
     }
+  }
+
+  // The headers of a token ask: the page's own (page: header name in lower case -> value), with Twitch's web client
+  // id, and a device id of its own when the page's isn't known.
+  const PAGE_HEADERS = { "authorization": "Authorization", "x-device-id": "X-Device-Id", "device-id": "X-Device-Id",
+    "client-version": "Client-Version", "client-session-id": "Client-Session-Id", "client-integrity": "Client-Integrity" };
+
+  // A promise, given up on when signal aborts.
+  function untilAborted(promise, signal) {
+    if (!signal) return promise;
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(new Error("aborted"));
+      signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      promise.then(resolve, reject);
+    });
+  }
+
+  function tokenHeaders(page, deviceId) {
+    const headers = { "Client-ID": CLIENT_ID, "X-Device-Id": deviceId, "Content-Type": "text/plain;charset=UTF-8" };
+    for (const [name, value] of Object.entries(page)) {
+      const known = PAGE_HEADERS[name.toLowerCase()];
+      if (known && typeof value === "string" && value !== "" && value !== "undefined") headers[known] = value;
+    }
+    return headers;
   }
 
   // Twitch's own ad server: its banner and display ads come from there. (Where Twitch counts what was watched is
@@ -1164,7 +1262,7 @@ const MorAdblock = (() => {
 
   return { Blocker, Session, PLAYER_TYPES, PROBLEMS, BLOCKED_HOSTS, BANNER_MS, PROBLEM_KEPT_MS, WATCHING, AD_PLAYED,
     BREAK_OVER, isBlockedHost, isMasterPlaylist, isLiveMediaPlaylist, isPreview, tokenPlayerType, tokenRequestBody,
-    parseToken, usherUrl, qualityLabel };
+    parseToken, usherUrl, qualityLabel, typeParts, tokenHeaders, PAGE_HEADERS };
 })();
 
 if (typeof module !== "undefined") module.exports = MorAdblock;

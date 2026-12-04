@@ -26,9 +26,9 @@ FrankerFaceZ.
   a moment of loading, so the stream's sound stays in step with its picture after the switch back.
 - A small label at the top left of the player says so while it happens: "Blocking ads (720p)", with the quality the
   ad-free copy plays in. That quality can be lower than the one you chose until the break ends.
-- When Twitch has no ad-free copy to give for a moment, the ad is cut out and the picture waits on its last frame
-  while Mor looks again every few seconds; it plays on as soon as a copy turns up or the break ends. Mor's hub says
-  why ("No ad-free copy"). Only a pre-roll with no ad-free copy plays, as the player has nothing else to wait on.
+- When no copy Twitch gives is free of the ad for a moment, the ad is cut out and the picture waits on its last
+  frame while Mor looks again every few seconds; it plays on as soon as a copy turns up or the break ends. Mor's hub
+  says why ("No ad-free copy").
 - Twitch's banner and display ads on the page are refused.
 
 ### Music remover: take the songs out of a Twitch stream's sound
@@ -89,16 +89,20 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    names the next pieces of video. Twitch puts its ads into that playlist as pieces of video, marked as ads. The
    extension reads each of these answers before the player gets it (Firefox's `webRequest.filterResponseData`).
 2. A playlist without ads goes to the player as Twitch sent it.
-3. When ad pieces show up, the extension asks Twitch for the same stream the way Twitch's other players do (the
-   pop-out player, the mobile site, the embedded player and others, all at once) and takes the first one in its
-   order of preference whose playlist has no ad.
+3. The extension asks Twitch for the same stream the way Twitch's other players do (Twitch's Android app first,
+   then the site's player, the pop-out player, the mobile site, the embedded player and the small 360p players) a few
+   seconds after a stream starts playing, so these copies are ready before a break: a copy asked for during a break
+   comes with a break of its own. The asks carry what the page's own asks to Twitch carry (its client version, session and, when
+   you're logged in, your login), as Twitch hands fewer ads to those. When ad pieces show up, the extension takes the
+   first copy in that order whose playlist has no ad.
 4. The player gets that playlist's pieces in place of the ad's, numbered on from the ones it already has, so it
    plays on without a restart. Pieces of a moment it has already played are left out.
-5. While the copies are still being asked for (a few seconds at most), the ad's pieces are held back, unless that
-   would leave the player with nothing to play (an ad at the stream's start). If every copy has
-   the ad, or Twitch refuses them, the ad's pieces go to the player as Twitch sent them.
+5. If every copy has the ad for a moment, or Twitch refuses them, the ad's pieces are cut out and the player waits
+   on what it has while the extension asks again every few seconds. Only when the player has nothing to wait on (an
+   ad at the very start of a stream) do the ad's pieces go to it as Twitch sent them.
 6. Two playlists in a row without ad pieces end the break: the player gets Twitch's own playlist again, shifted to
-   the numbers it has reached.
+   the numbers it has reached. When an ad-free copy played, Twitch's player (not the page) is started again once, so
+   its sound is in step with its picture.
 
 ### The music filter
 
@@ -154,7 +158,8 @@ Everything Mor keeps stays on your PC. There's no Mor account, no Mor server, no
 
 - **What goes out to the internet**: short clips of the stream's sound (about 5 seconds) to Shazam to name the song;
   searches and song downloads from YouTube Music and YouTube; and requests to Twitch, among them the ad blocker's
-  asks for the stream's ad-free copies, which carry no login. Nothing else.
+  asks for the stream's ad-free copies, which carry the same login and client details the Twitch page sends Twitch.
+  Nothing else.
 - **Your Twitch login**: Mor never stores it. When a stream starts, the extension reads Firefox's own Twitch login
   cookie (`auth-token`) and hands it to the helper for that one request, which sends it only to Twitch (through the
   VPN), exactly as Twitch's site does. It's never written to disk or logged.

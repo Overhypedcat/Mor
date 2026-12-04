@@ -63,7 +63,7 @@ function load({ cookie = "tok", nativeFails = false, nativeMissing = false } = {
       get: async (id) => ({ id, cookieStoreId: "firefox-default" }) },
     cookies: { get: async () => (cookie ? { value: cookie } : null) },
     webRequest: {
-      onBeforeRequest: event(), onHeadersReceived: event(),
+      onBeforeRequest: event(), onHeadersReceived: event(), onBeforeSendHeaders: event(),
       filterResponseData: () => {
         const f = { written: [], write: (d) => f.written.push(d), close: () => { f.closed = true; } };
         filters.push(f);
@@ -399,24 +399,29 @@ async function watching() {
   m.fetch = async (url, init) => {
     m.fetched.push(`${init.method} ${url}`);
     const answer = (text, status = 200) => ({ status, text: async () => text });
-    if (init.method === "POST" && init.body.includes('"playerType":"site"')) {
+    if (init.method === "POST" && init.body.includes('"playerType":"site","platform":"web"')) {
+      m.tokenHeaders.push(init.headers);
       return answer(JSON.stringify({ data: { streamPlaybackAccessToken: { value: "v", signature: "sig-site" } } }));
     }
     if (url.includes("sig=sig-site")) return answer(Playlists.master(OTHER_1080));
     if (url === OTHER_1080) return answer(Playlists.media("site", 101, "llll", false));
     return answer("no", 403);
   };
+  m.tokenHeaders = [];
   m.usher(1, "someone");
   await finish(m.filters.at(-1), Playlists.master(OWN_1080));
   return { m, port };
 }
+
+// What a stream loading asks of Twitch ahead of its breaks: every other player's token and list of qualities.
+const ahead = (x) => x.startsWith("POST https://gql.twitch.tv/gql") || x.startsWith("GET https://usher.ttvnw.net/");
 
 test("the ad blocker: a playlist without ads goes to the player as Twitch sent it", async () => {
   const { m, port } = await watching();
   const text = Playlists.media("n", 100, "llll", false);
   const filter = m.playlist(1, OWN_1080);
   assert.strictEqual(await finish(filter, text), text);
-  same(m.fetched, []);
+  same(m.fetched.filter((x) => !ahead(x)), []); // (no playlist of another player read: no ad to replace)
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   assert.strictEqual(state.adblockOn, true); // on from the start
   assert.strictEqual(state.ads.activity, "No ads so far");
@@ -702,10 +707,12 @@ test("the ad blocker: switched off, another tab that can't be started again is n
 test("the ad blocker and the 1440p unlock together: an ad in the unlocked stream is replaced by a copy fetched directly", async () => {
   const m = load();
   m.tab(1, "someone");
+  m.tokenHeaders = [];
   m.fetch = async (url, init) => {
     m.fetched.push(`${init.method} ${url}`);
     const answer = (text, status = 200) => ({ status, text: async () => text });
-    if (init.method === "POST" && init.body.includes('"playerType":"site"')) {
+    if (init.method === "POST" && init.body.includes('"playerType":"site","platform":"web"')) {
+      m.tokenHeaders.push(init.headers);
       return answer(JSON.stringify({ data: { streamPlaybackAccessToken: { value: "v", signature: "sig-site" } } }));
     }
     if (url.includes("sig=sig-site")) return answer(Playlists.master(OTHER_1080));
@@ -1034,5 +1041,36 @@ test("an old helper's error about adding or removing a VPN server answers it", a
     await tick();
     m.helperSays({ type: "error", about, text: `Mor's helper ran into an error: ${about}` });
     assert.match((await asked).error, new RegExp(about));
+  }
+});
+
+test("the ad blocker's token asks carry the headers of the page's own asks to Twitch", async () => {
+  const { m } = await watching();
+  m.browser.webRequest.onBeforeSendHeaders.listeners[0]({ tabId: 1, url: "https://gql.twitch.tv/gql",
+    requestHeaders: [{ name: "Client-Version", value: "v7" }, { name: "X-Device-Id", value: "pagedevice" },
+      { name: "Cookie", value: "secret" }] });
+  // Mor's own asks are not read
+  m.browser.webRequest.onBeforeSendHeaders.listeners[0]({ tabId: -1, url: "https://gql.twitch.tv/gql",
+    requestHeaders: [{ name: "Client-Version", value: "mine" }] });
+  // after logging out: the page's next ask carries no login, and neither do Mor's
+  m.browser.webRequest.onBeforeSendHeaders.listeners[0]({ tabId: 1, url: "https://gql.twitch.tv/gql",
+    requestHeaders: [{ name: "Authorization", value: "OAuth old" }, { name: "Client-Version", value: "v6" },
+      { name: "Client-Session-Id", value: "s1" }] });
+  m.browser.webRequest.onBeforeSendHeaders.listeners[0]({ tabId: 1, url: "https://gql.twitch.tv/gql",
+    requestHeaders: [{ name: "Client-Version", value: "v7" }, { name: "X-Device-Id", value: "pagedevice" },
+      { name: "Client-Session-Id", value: "s2" }] });
+  // another extension's ask in the tab (no page session id) changes nothing
+  m.browser.webRequest.onBeforeSendHeaders.listeners[0]({ tabId: 1, url: "https://gql.twitch.tv/gql",
+    requestHeaders: [{ name: "Client-Version", value: "other" }] });
+  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
+  m.tokenHeaders.length = 0;
+  vm.runInContext("for (const s of blockers.get(1).sessionsByVariant.values()) s.backupMasters.clear()", m.context);
+  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llaa", true));
+  assert.ok(m.tokenHeaders.length > 0);
+  for (const headers of m.tokenHeaders) {
+    assert.strictEqual(headers["Client-Version"], "v7");
+    assert.strictEqual(headers["X-Device-Id"], "pagedevice");
+    assert.strictEqual(headers.Cookie, undefined);
+    assert.strictEqual(headers.Authorization, undefined);
   }
 });

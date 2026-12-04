@@ -50,6 +50,8 @@ let fakeAdSegments = 0; // for trying it out: this many of each playlist's newes
 // it (an ad blocker's backup streams, the player starting over) go through untouched, never held up
 const decided = new Map();
 const restartUndo = new Map(); // tabId -> what decided held before restartPlayer cleared it, until the tab answers
+// tabId -> the headers of the page's own asks to Twitch's GQL (lower-case names), for the ad blocker's token asks
+const gqlHeaders = new Map();
 
 // settings
 
@@ -448,6 +450,7 @@ browser.tabs.onRemoved.addListener((tabId) => {
   tabs.delete(tabId);
   decided.delete(tabId);
   blockers.delete(tabId);
+  gqlHeaders.delete(tabId);
   recentPlaylists.delete(tabId);
   leaveTunnel(tabId);
 });
@@ -480,6 +483,20 @@ function unlockBlocker(tab, token) {
   if (helper.hello && helper.hello.servers.length === 0) return "No VPN servers | Add a VPN server to unlock 1440p";
   return null;
 }
+
+// The headers the page sends with its own asks to Twitch's GQL: the ad blocker's token asks carry them too.
+browser.webRequest.onBeforeSendHeaders.addListener((details) => {
+  if (details.tabId < 0) return; // Mor's own asks
+  // (each of the page's own asks replaces the last one's: after logging out, the old login is gone with the next
+  // ask; an ask without the page's session id, another extension's, changes nothing once the page's are known)
+  const seen = {};
+  for (const header of details.requestHeaders || []) {
+    const name = header.name.toLowerCase();
+    if (MorAdblock.PAGE_HEADERS[name] && header.value) seen[name] = header.value;
+  }
+  if (Object.keys(seen).length === 0) return;
+  if (seen["client-session-id"] || !gqlHeaders.has(details.tabId)) gqlHeaders.set(details.tabId, seen);
+}, { urls: ["https://gql.twitch.tv/*"] }, ["requestHeaders"]);
 
 // A stream's list of qualities (usher): the unlock decides on it once per stream, and the ad blocker reads the one
 // the player gets, to know the stream's qualities.
@@ -797,7 +814,8 @@ function blockerFor(tabId) {
   let blocker = blockers.get(tabId);
   if (!blocker) {
     blocker = new MorAdblock.Blocker({ http: adHttp, log: (text) => noteAds(tabId, text),
-      changed: () => tellAds(tabId), detailed: () => adLogDetailed, restart: () => restartPlayer(tabId, blocker) });
+      changed: () => tellAds(tabId), detailed: () => adLogDetailed, restart: () => restartPlayer(tabId, blocker),
+      pageHeaders: () => gqlHeaders.get(tabId) || {} });
     blockers.set(tabId, blocker);
     // (a request can come in after its tab closed, when nothing would take its blocker away again)
     const made = blocker;

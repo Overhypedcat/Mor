@@ -98,6 +98,13 @@ class FakeHttp {
   }
 }
 
+// A backup type's name in addresses ("site@android" -> "site-android"), and what its token ask's body says.
+const slug = (type) => type.replace("@", "-");
+function asked(type) {
+  const { playerType, platform } = MorAdblock.typeParts(type);
+  return '"playerType":"' + playerType + '","platform":"' + platform + '"';
+}
+
 function tokenResponse(playerType) {
   return '{"data":{"streamPlaybackAccessToken":{"value":"{\\"player_type\\":\\"' + playerType
     + '\\"}","signature":"sig-' + playerType + '","__typename":"PlaybackAccessToken"}}}';
@@ -114,6 +121,7 @@ function tab() {
     clock: () => c.now,
     timers,
     deviceId: "device",
+    prewarm: false, // (asked for at a break, unless a test is about asking ahead)
     log: (line) => c.lines.push(line),
     detailed: () => c.detailed,
     changed: () => {
@@ -138,7 +146,7 @@ function tab() {
   c.problems = () => [...c.blocker.problems.keys()];
   c.knows = (url) => c.blocker.sessionsByVariant.has(url);
   c.backupHasAds = (type, ads) => {
-    c.http.getResponses.set(type + "-1080.m3u8", media(type, 101, ads ? "llaa" : "llll", ads));
+    c.http.getResponses.set(slug(type) + "-1080.m3u8", media(slug(type), 101, ads ? "llaa" : "llll", ads));
   };
   return c;
 }
@@ -147,9 +155,9 @@ function tab() {
 async function watching() {
   const c = tab();
   for (const type of PLAYER_TYPES) {
-    c.http.postResponses.set('"playerType":"' + type + '"', tokenResponse(type));
-    c.http.getResponses.set("sig=sig-" + type + "&", Playlists.master(
-      "https://weaver.example/" + type + "-1080.m3u8", "https://weaver.example/" + type + "-720.m3u8"));
+    c.http.postResponses.set(asked(type), tokenResponse(slug(type)));
+    c.http.getResponses.set("sig=sig-" + slug(type) + "&", Playlists.master(
+      "https://weaver.example/" + slug(type) + "-1080.m3u8", "https://weaver.example/" + slug(type) + "-720.m3u8"));
   }
   await c.poll(MASTER_URL, Playlists.master(NATIVE_1080, NATIVE_720));
   return c;
@@ -1019,7 +1027,7 @@ test("ad markers it doesn't recognise are reported", async () => {
 test("every player type failing is reported", async () => {
   const c = await watching();
   for (const type of PLAYER_TYPES) {
-    c.http.postResponses.set('"playerType":"' + type + '"', '{"errors":[{"message":"PersistedQueryNotFound"}]}');
+    c.http.postResponses.set(asked(type), '{"errors":[{"message":"PersistedQueryNotFound"}]}');
   }
   await c.poll(NATIVE_1080, media("n", 100, "llll", false));
   await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
@@ -1041,7 +1049,7 @@ test("an ad that plays because the other players have it too is explained in the
 
 test("a player type without any video quality is a failure, not an ad", async () => {
   const c = await watching();
-  for (const type of PLAYER_TYPES) c.http.getResponses.set("sig=sig-" + type + "&", "#EXTM3U\n");
+  for (const type of PLAYER_TYPES) c.http.getResponses.set("sig=sig-" + slug(type) + "&", "#EXTM3U\n");
   await c.poll(NATIVE_1080, media("n", 100, "llll", false));
 
   await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
@@ -1580,7 +1588,7 @@ test("a report's snapshot of the ad blocker is plain data saying how each stream
 test("an ad that plays because Twitch's other players didn't answer in time says so, not that they had the ad",
   async () => {
     const c = await watching();
-    for (const type of PLAYER_TYPES) c.http.delays.set('"playerType":"' + type + '"', 20000);
+    for (const type of PLAYER_TYPES) c.http.delays.set(asked(type), 20000);
     await c.poll(NATIVE_1080, media("n", 100, "llll", false));
     await c.poll(NATIVE_1080, media("n", 102, "llaa", true)); // held back while the search runs
     await pause(8300); // (the search's 8 s run out)
@@ -1748,4 +1756,120 @@ test("a new stream in the player ends the tries and the notice: it started afres
   assert.strictEqual(c.status().problem, null);
   await pause(2100);
   assert.strictEqual(restarts, 0);
+});
+
+// where the ad-free copies come from: player types asked as Android too, the page's own headers, asked ahead
+
+test("a backup type names its player type and platform; autoplay is always asked as Android", () => {
+  const body = (type) => JSON.parse(MorAdblock.tokenRequestBody("chan", type)).variables;
+  assert.deepStrictEqual([body("site@android").playerType, body("site@android").platform], ["site", "android"]);
+  assert.deepStrictEqual([body("picture-by-picture@android").playerType, body("picture-by-picture@android").platform],
+    ["picture-by-picture", "android"]);
+  assert.strictEqual(body("site").platform, "web");
+  assert.strictEqual(body("autoplay").platform, "android");
+  assert.strictEqual(PLAYER_TYPES[0], "site@android", "the full-quality Android copy is the one wanted most");
+});
+
+test("a token ask carries the page's own headers, and nothing else of it", () => {
+  const headers = MorAdblock.tokenHeaders({ "authorization": "OAuth abc", "x-device-id": "pagedevice",
+    "client-version": "v1", "client-session-id": "s1", "client-integrity": "i1", "cookie": "secret", "client-id": "other" },
+  "mine");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(headers)), { "Client-ID": "kimne78kx3ncx6brgo4mv6wki5h1ko",
+    "X-Device-Id": "pagedevice", "Content-Type": "text/plain;charset=UTF-8", "Authorization": "OAuth abc",
+    "Client-Version": "v1", "Client-Session-Id": "s1", "Client-Integrity": "i1" });
+  // the page's not seen yet, or a header it sent empty: Mor's own device id, nothing made up
+  assert.deepStrictEqual(Object.keys(MorAdblock.tokenHeaders({ "authorization": "undefined", "client-version": "" }, "mine")),
+    ["Client-ID", "X-Device-Id", "Content-Type"]);
+});
+
+test("the blocker's token asks carry the headers the page sends at the time", async () => {
+  const c = await watching();
+  const seen = [];
+  const post = c.http.post.bind(c.http);
+  c.http.post = (url, headers, body, signal) => { seen.push(headers); return post(url, headers, body, signal); };
+  c.blocker.pageHeaders = () => ({ "client-version": "v9", "x-device-id": "pagedevice" });
+  c.backupHasAds("site", false);
+  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
+  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
+  assert.ok(seen.length > 0);
+  assert.ok(seen.every((h) => h["Client-Version"] === "v9" && h["X-Device-Id"] === "pagedevice"));
+});
+
+test("the Android copy at full quality is preferred when it is clean", async () => {
+  const c = await watching();
+  c.backupHasAds("site", false);
+  c.backupHasAds("site@android", false);
+  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
+  const out = await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
+  assert.ok(out.includes("/site-android/"), out);
+});
+
+// A tab whose stream loads with asking ahead on; c.ahead() runs the delayed ask now.
+async function loadedAhead() {
+  const c = tab();
+  c.blocker.prewarm = true;
+  for (const type of PLAYER_TYPES) {
+    c.http.postResponses.set(asked(type), tokenResponse(slug(type)));
+    c.http.getResponses.set("sig=sig-" + slug(type) + "&", Playlists.master(
+      "https://weaver.example/" + slug(type) + "-1080.m3u8", "https://weaver.example/" + slug(type) + "-720.m3u8"));
+  }
+  let delayed = null;
+  c.blocker.timers = { setTimeout: (fn) => { delayed = fn; return 0; }, clearTimeout: () => {} };
+  await c.poll(MASTER_URL, Playlists.master(NATIVE_1080, NATIVE_720));
+  c.blocker.timers = timers;
+  c.ahead = async () => { assert.ok(delayed, "asking ahead was scheduled"); delayed(); await pause(20); };
+  return c;
+}
+
+test("every other player's list of qualities is asked for once the stream plays, and its first break uses them", async () => {
+  const c = await loadedAhead();
+  assert.strictEqual(c.http.count("POST"), 0, "nothing asked at the load itself");
+  c.now += 2000;
+  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
+  await c.ahead();
+  assert.strictEqual(c.http.count("POST"), PLAYER_TYPES.length, "one token per type");
+  const session = [...c.blocker.sessionsByVariant.values()][0];
+  assert.deepStrictEqual([...session.backupMasters.keys()].sort(), [...PLAYER_TYPES].sort());
+  // the break: no new token, the lists asked ahead are used
+  for (const type of PLAYER_TYPES) c.backupHasAds(type, type !== "site@android");
+  const out = await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
+  assert.ok(out.includes("/site-android/"), out);
+  assert.strictEqual(c.http.count("POST"), PLAYER_TYPES.length);
+});
+
+test("a channel left before its stream played asks nothing ahead (flicking through channels)", async () => {
+  const c = await loadedAhead();
+  c.now += 4000; // no playlist polled since the load
+  await c.ahead();
+  assert.strictEqual(c.http.count("POST"), 0);
+});
+
+test("a break while the lists asked ahead are on their way waits for them instead of asking again", async () => {
+  const c = await loadedAhead();
+  for (const type of PLAYER_TYPES) c.http.delays.set(asked(type), 50);
+  c.now += 2000;
+  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
+  await c.ahead();
+  for (const type of PLAYER_TYPES) c.backupHasAds(type, type !== "site@android");
+  const out = await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
+  assert.ok(out.includes("/site-android/"), out);
+  await pause(100);
+  assert.strictEqual(c.http.count("POST"), PLAYER_TYPES.length, "each token asked once");
+});
+
+test("Twitch's player started again (new playlists) keeps the other players' lists asked ahead", async () => {
+  const c = await loadedAhead();
+  c.now += 2000;
+  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
+  await c.ahead();
+  const asked = c.http.count("POST");
+  // the player's new ask: the same channel, playlists at new addresses
+  const NEW_1080 = NATIVE_1080.replace(".m3u8", "-new.m3u8");
+  c.now += 1000;
+  await c.poll(MASTER_URL, Playlists.master(NEW_1080, NATIVE_720.replace(".m3u8", "-new.m3u8")));
+  await c.poll(NEW_1080, media("n", 100, "llll", false));
+  for (const type of PLAYER_TYPES) c.backupHasAds(type, type !== "site@android");
+  const out = await c.poll(NEW_1080, media("n", 102, "llaa", true));
+  assert.ok(out.includes("/site-android/"), c.lines.join(" / "));
+  assert.strictEqual(c.http.count("POST"), asked, "no token asked inside the break");
 });

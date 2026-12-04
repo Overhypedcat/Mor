@@ -130,8 +130,10 @@ function load() {
     + "return video ? { ok: true, how: 'setSrc' } : { ok: false, why: 'no stream is playing on the page' }; } };", sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../content/twitch.js"), "utf8"), sandbox);
   const video = (id, size = 1000) => {
-    // Twitch's player around it, its controls, their right group; header: Twitch's own header over the player
-    const within = { header: null, querySelector: (selector) => (selector === ".top-bar" ? within.header : within),
+    // Twitch's player around it, its controls, their right group; header: Twitch's own header over the player;
+    // notice: its "Includes Paid Promotion" notice
+    const within = { header: null, notice: null,
+      querySelector: (selector) => (selector === ".top-bar" ? within.header : selector === ".disclosure-card" ? within.notice : within),
       getAttribute: () => (id === "preview" ? "frontpage" : "site"), getBoundingClientRect: () => ({ top: 10 }) };
     return { id, paused: false, readyState: 4, getBoundingClientRect: () => ({ width: size, height: size / 2 }),
       closest: () => within };
@@ -349,6 +351,15 @@ test("the ad blocker's banner shows on the player while an ad is blocked, and go
   t.intervals[2]();
   assert.strictEqual(t.banners[0].below, 0);
   stream.closest().header = null;
+  // Twitch's "Includes Paid Promotion" notice at the same corner: the banner goes under it too
+  const notice = { parentElement: stream.closest(), getBoundingClientRect: () => ({ bottom: 56 }),
+    shown: { opacity: "1", visibility: "visible", display: "block" } };
+  stream.closest().notice = notice;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].below, 46);
+  stream.closest().notice = null;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].below, 0);
   t.clock.ahead = 16000; // no playlist with an ad since: its end has passed
   t.intervals[2]();
   assert.strictEqual(t.banners[0].text, null);
