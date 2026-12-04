@@ -440,16 +440,15 @@ test("the ad blocker: an ad stitched into the stream is replaced by the ad-free 
   assert.ok(log.some((line) => line.includes("tab 1") && line.includes("Serving site 1920x1080 instead")));
 });
 
-test("the ad blocker: no ad-free stream to be had is said in the hub, and the ad plays", async () => {
+test("the ad blocker: no ad-free stream to be had is said in the hub, and the ad is cut out", async () => {
   const { m } = await watching();
   m.fetch = async () => ({ status: 403, text: async () => "no" });
   await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
-  const ad = Playlists.media("n", 102, "llaa", true);
-  const served = await finish(m.playlist(1, OWN_1080), ad);
-  assert.strictEqual(served, ad);
+  const served = await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llaa", true));
+  assert.ok(!served.includes("/ads/") && served.includes(Playlists.segment("n", 103)), served);
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   const [short, story] = state.ads.problem.split(" | ");
-  assert.strictEqual(short, "Ad not blocked");
+  assert.strictEqual(short, "No ad-free copy");
   assert.match(story, /no access token/);
 });
 

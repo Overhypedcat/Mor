@@ -17,7 +17,7 @@ const MorAdblock = (() => {
   // Preference order: the types with the source quality first, then the 360p autoplay stream as the last resort.
   const PLAYER_TYPES = ["site", "popout", "mobile_web", "embed", "autoplay"];
   const FAILED_TYPE_RETRY_MS = 15000;
-  const EMPTY_SEARCH_COOLDOWN_MS = 10000;
+  const EMPTY_SEARCH_COOLDOWN_MS = 4000; // (user's choice, 2026-12-04: Twitch Morphed waits 10 s)
   // Twitch's player is started again once per break that an ad-free copy played in, and at most RESTARTS_KEPT times
   // in RESTARTS_WINDOW_MS (a restart Twitch answered with an ad of its own can't lead to restart after restart).
   const RESTARTS_KEPT = 3;
@@ -59,7 +59,7 @@ const MorAdblock = (() => {
   // What can go wrong: a few words, then the whole story (lib/shared.js splitProblem).
   const PROBLEMS = {
     markers: ["Needs an update", "Twitch marks ads in a way Mor doesn't know yet, ads may play"],
-    backups: ["Ad not blocked", "No ad-free copy of the stream could be had, so the ad played"],
+    backups: ["No ad-free copy", "No ad-free copy of the stream could be had"],
     failed: ["Ad blocker failed", "A playlist couldn't be worked on, ads may play"],
     playlist: ["Needs an update", "A live stream's playlist Mor doesn't know, ads may play"],
     restarts: ["Sound may lag", "Twitch's player wasn't started again after this ad break, so its sound may be out of step with the picture; loading the page again puts it back"],
@@ -406,9 +406,9 @@ const MorAdblock = (() => {
       }
     }
 
-    blocking(quality, session) {
+    blocking(quality, session, text = "Blocking ads") {
       this.bannerSession = session; // whose break the banner is for
-      this.banner = { text: quality == null ? "Blocking ads" : `Blocking ads (${quality})`,
+      this.banner = { text: quality == null ? text : `${text} (${quality})`,
         until: this.clock() + BANNER_MS };
       this.activity = this.banner.text; // (the hub says it in the banner's words)
       this.changed(); // (every poll of the break moves the banner's end on)
@@ -696,12 +696,18 @@ const MorAdblock = (() => {
           session.copyServed = true; // (the player starts again when the break is over: restartPlayer)
           return stitcher.process(H.parseMedia(backup.playlist, backup.url), backup.playlist, `backup:${backup.playerType}`);
         }
-        // Still looking (a few seconds at most): the ad is held back, and the player waits. Only while the player
-        // has something to wait on (never an empty playlist: at a pre-roll that is a player starting itself again
-        // and again), and not once an ad of this break has played (its segments are the player's already).
-        if (waiting && !quality.adPlayed && stitcher.canHoldBack(playlist)) {
-          if (loud) this.blocking(qualityLabel(null), session);
-          this.say(session, "Looking for an ad-free stream, holding the ad back", `${searchNote} on ${session.channel}`);
+        // No ad-free stream (yet): the ad is cut out and the player waits on what it has, while searches go on
+        // (as Twitch Morphed). Only while the player has something to wait on (never an empty playlist: at a
+        // pre-roll that is a player starting itself again and again), and not once an ad of this break has played
+        // (its segments are the player's already).
+        if (!quality.adPlayed && stitcher.canHoldBack(playlist)) {
+          // (the picture stands still meanwhile: said, so it isn't taken for a hang)
+          if (loud) this.blocking(qualityLabel(null), session, waiting ? "Blocking ads" : "Ad cut out, waiting");
+          // (no search running: the hub says why the picture waits, until a copy is found or the break ends)
+          if (loud && !waiting) this.report("backups", why);
+          this.say(session, waiting ? "Looking for an ad-free stream, holding the ad back"
+            : session.standalone ? "Cutting the ad out (a player on its own: no ad-free stream for it)"
+              : "No ad-free stream yet, cutting the ad out while looking again", `${searchNote} on ${session.channel}`);
           return stitcher.process(playlist, body, H.NATIVE);
         }
         // Nothing ad-free to play in its place: the ad goes to the player as Twitch sent it, and the hub says why.
