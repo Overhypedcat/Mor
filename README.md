@@ -28,7 +28,7 @@ FrankerFaceZ.
   That quality can be lower than the one you chose until the break ends.
 - When no copy Twitch gives is free of the ad for a moment, the ad is cut out and the picture waits on its last
   frame while Mor looks again every few seconds; it plays on as soon as a copy turns up or the break ends. A small
-  label at the top left of the player says "Ad cut out, waiting" meanwhile, so the still picture isn't taken for a
+  label at the top left of the player says "Waiting for ad-free feed" meanwhile, so the still picture isn't taken for a
   hang, and Mor's hub says why ("No ad-free copy").
 - Twitch's banner and display ads on the page are refused.
 

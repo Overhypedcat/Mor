@@ -52,7 +52,7 @@ const MorAdblock = (() => {
   const WATCHING_MS = 6000; // a watched stream polls every ~2 seconds; quiet this long means none is open
   const QUALITY_LEFT_MS = 6000; // how long a quality can go without a poll before it counts as left
   const MAX_PREVIEW_VARIANTS = 500;
-  const CUT_WAITING = "Ad cut out, waiting"; // the picture waits for an ad-free copy: the only state on the player
+  const CUT_WAITING = "Waiting for ad-free feed"; // the picture waits for an ad-free copy: the only state on the player
   const HELD_LABEL_MS = 5000; // the player's label goes this long after the last poll held (paused mid-break)
   const BANNER_MS = 15000; // the banner goes this long after the last poll that had an ad in it
   // A problem is shown this long after it last happened: one that goes on is said again with every poll or search,

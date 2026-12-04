@@ -587,7 +587,7 @@ test("the ad is cut out when every player type has it, and the player waits on w
   // a poll of nothing but ads: the last playlist again, never an empty one
   c.now += 2000;
   assert.strictEqual(await c.poll(NATIVE_1080, media("n", 104, "aaaa", true)), out);
-  assert.strictEqual(c.status().banner, "Ad cut out, waiting", "the picture stands still: said");
+  assert.strictEqual(c.status().banner, "Waiting for ad-free feed", "the picture stands still: said");
   assert.strictEqual(c.status().onPlayer, true, "the one state the player shows");
   assert.notStrictEqual(c.status().activity, MorAdblock.AD_PLAYED);
   assert.match(c.status().problem, /^No ad-free copy \| .*other players had the ad as well/, "the hub says why it waits");
@@ -645,7 +645,7 @@ test("the ad stays cut out after a search finds nothing, and a copy found later 
   c.now += 2000;
   const later = await c.poll(NATIVE_1080, media("n", 104, "aaaa", true));
   assert.ok(!later.includes("/ads/"), "nothing ad-free: still cut out");
-  assert.strictEqual(c.status().banner, "Ad cut out, waiting");
+  assert.strictEqual(c.status().banner, "Waiting for ad-free feed");
   // the next search (4 s on) finds a copy free of it
   c.backupHasAds("site", false);
   c.now += 4000;
@@ -1028,7 +1028,7 @@ test("a live playlist whose stream wasn't seen is blocked on its own", async () 
   assert.ok(!out.includes("/ads/"), "no ad-free stream for it: its ads cut out");
   assert.ok(c.knows(unknown));
   assert.match(c.status().problem, /list of qualities wasn't seen; loading the page again/, "the hub says why");
-  assert.strictEqual(c.status().banner, "Ad cut out, waiting", "likely the stream on screen: the hub says so");
+  assert.strictEqual(c.status().banner, "Waiting for ad-free feed", "likely the stream on screen: the hub says so");
 });
 
 // problems
