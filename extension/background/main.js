@@ -1,5 +1,6 @@
 // Mor's background: the hub's state, the connection to the helper, the music filter's messages between each Twitch
-// tab and the helper, and the 1440p unlock (the playlist swap and the tab's video through the VPN tunnel).
+// tab and the helper, the 1440p unlock (the playlist swap and the tab's video through the VPN tunnel), and the ad
+// blocker's place in each tab's playlist requests (background/adblock.js does the work).
 //
 // The helper only runs while something needs it: a tab with the music filter on, a stream through the tunnel, an
 // unlock being asked, or the hub open. Then it's let go, and Firefox ends it.
@@ -12,10 +13,20 @@ const TUNNEL_HOSTS = ["*://*.ttvnw.net/*", "*://*.live-video.net/*"];
 const DIRECT_HOSTS = new Set(["usher.ttvnw.net"]); // the playlist Twitch gives Firefox is compared, never tunneled
 
 // the music filter is on for every channel but those switched off (kept as a list of logins)
-const settings = { filterOn: [], unlock: true }; // the music filter is off until switched on for a channel
+const settings = { filterOn: [], unlock: true, adblock: true }; // the music filter is off until switched on for a channel
 const tabs = new Map(); // tabId -> {port, channel, hevc, sid, filter: {...}, audio, unlock: {...}}
 const sids = new Map(); // music filter session -> tabId
 const vpnTabs = new Map(); // tabId -> {channel, port (socks), server, extra}
+// the live playlists of Twitch's players: the ad blocker's to read and rewrite
+const PLAYLIST_URLS = ["*://*.ttvnw.net/*.m3u8*", "*://*.live-video.net/*.m3u8*"];
+const AD_REQUEST_MS = 4000; // how long one of the ad blocker's own asks may take
+const AD_LOG_LINES = 1500;
+const RELOAD_WAIT_MS = 6000;
+const STREAM_PLAYING_MS = 6000; // a stream being played asks for a playlist every ~2 seconds
+const blockers = new Map(); // tabId -> the tab's ad blocker (background/adblock.js)
+const adLog = []; // what the ad blockers did lately
+let adLogDetailed = false; // every playlist gets its lines in the log (debugAdLog)
+let fakeAdSegments = 0; // for trying it out: this many of each playlist's newest segments are made an ad (debugFakeAd)
 // tabId -> the channel whose stream the unlock already decided on, in the page that's open: later playlist asks for
 // it (an ad blocker's backup streams, the player starting over) go through untouched, never held up
 const decided = new Map();
@@ -23,13 +34,16 @@ const decided = new Map();
 // settings
 
 async function loadSettings() {
-  const saved = await browser.storage.local.get(["filterOn", "unlock"]);
+  const saved = await browser.storage.local.get(["filterOn", "unlock", "adblock", "debugFakeAd", "debugAdLog"]);
   if (Array.isArray(saved.filterOn)) settings.filterOn = saved.filterOn;
   if (typeof saved.unlock === "boolean") settings.unlock = saved.unlock;
+  if (typeof saved.adblock === "boolean") settings.adblock = saved.adblock;
+  fakeAdSegments = Number(saved.debugFakeAd) || 0;
+  adLogDetailed = Boolean(saved.debugAdLog);
 }
 
 function saveSettings() {
-  return browser.storage.local.set({ filterOn: settings.filterOn, unlock: settings.unlock });
+  return browser.storage.local.set({ filterOn: settings.filterOn, unlock: settings.unlock, adblock: settings.adblock });
 }
 
 // the helper
@@ -283,6 +297,7 @@ function onTabMessage(tabId, tab, message) {
       }
       tab.hevc = message.hevc;
       tab.port.postMessage({ type: "filter", on: filterOn(tab.channel) });
+      tellAds(tabId);
       break;
     case "filter-start":
       endFilter(tab);
@@ -373,6 +388,7 @@ browser.tabs.onRemoved.addListener((tabId) => {
   if (tab) endFilter(tab);
   tabs.delete(tabId);
   decided.delete(tabId);
+  blockers.delete(tabId);
   leaveTunnel(tabId);
 });
 
@@ -405,31 +421,47 @@ function unlockBlocker(tab, token) {
   return null;
 }
 
+// A stream's list of qualities (usher): the unlock decides on it once per stream, and the ad blocker reads the one
+// the player gets, to know the stream's qualities.
 browser.webRequest.onBeforeRequest.addListener((details) => {
+  if (details.tabId < 0) return {}; // Mor's own asks
   const channel = Mor.usherChannel(details.url);
-  if (!channel || details.tabId < 0) return {}; // not a live stream's playlist: nothing to decide
-  if (!settings.unlock) {
-    leaveTunnel(details.tabId);
-    return {};
-  }
-  if (decided.get(details.tabId) === channel) return {}; // decided once for this stream: the rest pass
-  decided.set(details.tabId, channel);
+  if (channel && !settings.unlock) leaveTunnel(details.tabId);
+  // (decided once for this stream: the rest pass)
+  const unlock = Boolean(channel) && settings.unlock && decided.get(details.tabId) !== channel;
+  const ads = settings.adblock && MorAdblock.isMasterPlaylist(details.url);
+  if (!unlock && !ads) return {};
+  if (unlock) decided.set(details.tabId, channel);
   const filter = browser.webRequest.filterResponseData(details.requestId);
   const parts = [];
-  const answer = decideUnlock(details, channel);
+  const answer = unlock ? decideUnlock(details, channel) : null;
+  // (the tab's blocker as it is now: the unlock's answer can take long, and the tab may close, load another page or
+  // have its ad blocker switched off meanwhile; what's read then goes to a blocker nothing uses any more)
+  const blocker = ads ? blockerFor(details.tabId) : null;
   filter.ondata = (event) => parts.push(new Uint8Array(event.data));
   filter.onerror = () => { /* the request itself failed: Twitch's player says so */ };
   filter.onstop = async () => {
     const direct = new TextDecoder().decode(join(parts));
     let master = null;
-    try {
-      master = await answer(direct);
-    } catch (error) {
-      noteUnlock(details.tabId, { via: false, error: `Unlock error | The 1440p unlock ran into an error: ${error.message}` });
+    if (answer) {
+      try {
+        master = await answer(direct);
+      } catch (error) {
+        noteUnlock(details.tabId, { via: false, error: `Unlock error | The 1440p unlock ran into an error: ${error.message}` });
+      }
     }
-    if (master) filter.write(new TextEncoder().encode(master));
-    else for (const part of parts) filter.write(part);
-    filter.close();
+    if (blocker && isPlaylist(master || direct)) {
+      try {
+        await blocker.process(details.url, master || direct);
+      } catch (error) {
+        blocker.report("failed", `the list of qualities: ${error.message}`);
+      }
+    }
+    try {
+      if (master) filter.write(new TextEncoder().encode(master));
+      else for (const part of parts) filter.write(part);
+      filter.close();
+    } catch (error) { /* the player gave the request up */ }
   };
   return {};
 }, { urls: ["https://usher.ttvnw.net/*"] }, ["blocking"]);
@@ -437,14 +469,15 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
 // A page loading in the tab is a new player: its stream is decided afresh.
 browser.webRequest.onBeforeRequest.addListener((details) => {
   decided.delete(details.tabId);
+  if (blockers.delete(details.tabId)) tellAds(details.tabId);
   return {};
 }, { urls: ["*://*.twitch.tv/*"], types: ["main_frame"] });
 
-// The swapped playlist has another length than Twitch's: its stated length goes, so nothing is cut off.
+// A rewritten playlist has another length than Twitch's: its stated length goes, so nothing is cut off.
 browser.webRequest.onHeadersReceived.addListener((details) => {
-  if (!Mor.usherChannel(details.url) || !settings.unlock) return {};
+  if (details.tabId < 0 || !(settings.unlock || settings.adblock)) return {};
   return { responseHeaders: details.responseHeaders.filter((h) => h.name.toLowerCase() !== "content-length") };
-}, { urls: ["https://usher.ttvnw.net/*"] }, ["blocking", "responseHeaders"]);
+}, { urls: ["https://usher.ttvnw.net/*", ...PLAYLIST_URLS] }, ["blocking", "responseHeaders"]);
 
 function join(parts) {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -506,6 +539,165 @@ browser.proxy.onError.addListener((error) => {
   }
 });
 
+// the ad blocker
+
+// Each live playlist a tab's player asks for goes through that tab's blocker, which hands the player one without ads.
+browser.webRequest.onBeforeRequest.addListener((details) => {
+  if (!settings.adblock || details.tabId < 0) return {}; // (below 0: Mor's own asks for the ad-free streams)
+  const url = details.url;
+  const blocker = blockerFor(details.tabId);
+  if (url.includes("usher.ttvnw.net") || !blocker.shouldInspect(url)) {
+    if (!MorAdblock.isMasterPlaylist(url)) blocker.checkRequest(url); // (a list of qualities is read above)
+    if (adLogDetailed && !MorAdblock.isMasterPlaylist(url)) noteAds(details.tabId, `Not looked at: ${url.slice(0, 120)}${MorAdblock.tokenPlayerType(url) ? ` (as ${MorAdblock.tokenPlayerType(url)})` : ""}`);
+    return {};
+  }
+  const filter = browser.webRequest.filterResponseData(details.requestId);
+  const parts = [];
+  filter.ondata = (event) => parts.push(new Uint8Array(event.data));
+  filter.onerror = () => { /* the request itself failed: Twitch's player asks again */ };
+  filter.onstop = async () => {
+    const bytes = join(parts);
+    let served = null;
+    try {
+      const text = new TextDecoder().decode(bytes);
+      if (isPlaylist(text)) { // (anything else is Twitch saying no: handed on as it is)
+        const out = await blocker.process(url, fakeAdSegments > 0 ? MorHls.fakeAd(text, fakeAdSegments) : text);
+        if (out !== text) served = out;
+      }
+    } catch (error) {
+      blocker.report("failed", error.message);
+    }
+    try {
+      filter.write(served == null ? bytes : new TextEncoder().encode(served));
+      filter.close();
+    } catch (error) { /* the player gave the request up */ }
+  };
+  return {};
+}, { urls: PLAYLIST_URLS }, ["blocking"]);
+
+// Twitch's own ad server (banner and display ads) is refused.
+browser.webRequest.onBeforeRequest.addListener(
+  () => (settings.adblock ? { cancel: true } : {}),
+  { urls: MorAdblock.BLOCKED_HOSTS.flatMap((host) => [`*://${host}/*`, `*://*.${host}/*`]) }, ["blocking"]);
+
+function isPlaylist(text) {
+  return text.trimStart().startsWith("#EXTM3U");
+}
+
+function noteAds(tabId, text) {
+  adLog.push(`${new Date().toISOString().slice(11, 23)} tab ${tabId}: ${text}`);
+  if (adLog.length > AD_LOG_LINES) adLog.splice(0, adLog.length - AD_LOG_LINES);
+}
+
+function blockerFor(tabId) {
+  let blocker = blockers.get(tabId);
+  if (!blocker) {
+    blocker = new MorAdblock.Blocker({ http: adHttp, log: (text) => noteAds(tabId, text),
+      changed: () => tellAds(tabId), detailed: () => adLogDetailed });
+    blockers.set(tabId, blocker);
+    // (a request can come in after its tab closed, when nothing would take its blocker away again)
+    const made = blocker;
+    browser.tabs.get(tabId).catch(() => {
+      if (blockers.get(tabId) === made) blockers.delete(tabId);
+    });
+  }
+  return blocker;
+}
+
+// The ad blocker's banner on the tab's player: its words while an ad is being blocked, and when they end by
+// themselves (no playlist with an ad in it since).
+function tellAds(tabId) {
+  const tab = tabs.get(tabId);
+  if (!tab) return;
+  const blocker = settings.adblock ? blockers.get(tabId) : null;
+  const status = blocker ? blocker.status() : null;
+  try {
+    tab.port.postMessage({ type: "ads", banner: status ? status.banner : null, until: status ? status.bannerUntil : 0 });
+  } catch (error) { /* the page is going away */ }
+}
+
+// The ad blocker's own asks (the tokens and playlists of the ad-free streams): without the user's login, never from
+// the cache, each given up after REQUEST_MS.
+const adHttp = {
+  async request(url, init, signal) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), AD_REQUEST_MS);
+    const stop = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) stop();
+      else signal.addEventListener("abort", stop, { once: true });
+    }
+    try {
+      const response = await fetch(url, { ...init, signal: controller.signal, credentials: "omit", cache: "no-store" });
+      return { status: response.status, body: await response.text() };
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", stop);
+    }
+  },
+  get(url, signal) { return this.request(url, { method: "GET" }, signal); },
+  post(url, headers, body, signal) { return this.request(url, { method: "POST", headers, body }, signal); },
+};
+
+// Whether the stream a tab is playing now is numbered apart from Twitch's own (after a blocked break), or about to
+// be (an ad in it, an ad-free stream being looked for): switched off there, its player would see its numbers jump.
+function stitched(blocker) {
+  const now = Date.now();
+  for (const session of blocker.sessionsByVariant.values()) {
+    if (now - session.lastSeen >= STREAM_PLAYING_MS) continue; // (a stream watched earlier in the tab)
+    if (session.searching) return true;
+    // (an ad only marked, with no ad in the video, changes nothing in the numbering)
+    for (const quality of session.qualities.values()) if (quality.swappingAds) return true;
+    if (session.numbering.sequenceOffset !== 0 || session.numbering.discontinuityOffset !== 0) return true;
+    for (const stitcher of session.stitchers.values()) if (stitcher.rewriting) return true;
+  }
+  return false;
+}
+
+// One press of the ad blocker's switch at a time, in the order pressed (two hubs can be open): each is a whole step,
+// saved and its stream started again, before the next begins.
+let adblockToggles = Promise.resolve();
+function toggleAdblock(askedFor) {
+  const step = adblockToggles.then(() => switchAdblock(askedFor));
+  adblockToggles = step.catch(() => { /* told to the hub that pressed */ });
+  return step;
+}
+
+async function switchAdblock(askedFor) {
+  const was = settings.adblock;
+  settings.adblock = !was;
+  try {
+    await saveSettings();
+  } catch (error) {
+    settings.adblock = was; // not kept, so not switched: the hub says why
+    // (another switch's save may have kept the new value meanwhile: what's kept is put back too)
+    saveSettings().catch(() => { /* still not saving: nothing was kept */ });
+    throw new Error(`Firefox couldn't save the setting (${error.message})`);
+  }
+  const own = hubTabId(askedFor);
+  // like a quality pick: the stream starts again, so its player gets its playlists one way from the start
+  const waited = tabs.has(own) && tabs.get(own).channel ? reloaded(own) : null;
+  if (!settings.adblock) switchedOff(own);
+  await waited;
+}
+
+function switchedOff(own) {
+  // (a player in a page that isn't Twitch's has a blocker too, and no entry in tabs)
+  for (const [tabId, blocker] of blockers) {
+    const reloaded = tabId === own && tabs.has(tabId) && tabs.get(tabId).channel;
+    if (!reloaded && stitched(blocker)) browser.tabs.reload(tabId).catch(() => { /* the tab has closed */ });
+  }
+  const had = [...blockers.keys()];
+  blockers.clear();
+  for (const tabId of had) tellAds(tabId);
+}
+
+browser.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  if (changes.debugFakeAd) fakeAdSegments = Number(changes.debugFakeAd.newValue) || 0;
+  if (changes.debugAdLog) adLogDetailed = Boolean(changes.debugAdLog.newValue);
+});
+
 // the hub
 
 function reloadChannelTabs(filter) {
@@ -520,6 +712,40 @@ function hubTabId(tabId) {
   const channels = [...tabs].filter(([, t]) => t.channel);
   const pick = channels.find(([, t]) => t.sid) || channels.find(([id]) => vpnTabs.has(id)) || channels[0];
   return pick ? pick[0] : tabId;
+}
+
+// What the ad blocker says in the hub: of the tab the hub is about, or, when no stream is being read there, of a
+// tab whose stream plays on with no channel page open (Twitch's small player in the corner of another page).
+function adsStatus(askedFor, tabId) {
+  if (!settings.adblock) return null;
+  const watching = (id) => blockers.has(id) && blockers.get(id).isWatching();
+  // (another tab's only when the hub has no channel page to be about: its other cards are about tabId)
+  const channelPage = tabs.has(tabId) && tabs.get(tabId).channel;
+  const pick = [askedFor, tabId, ...(channelPage ? [] : blockers.keys())].find(watching);
+  if (pick != null) return blockers.get(pick).status();
+  return blockers.has(tabId) ? blockers.get(tabId).status() : null;
+}
+
+// Starts a tab's page again, and waits until it has loaded (or RELOAD_WAIT_MS, whichever is first): what asked for it
+// isn't answered before, so the next press of its switch can't start the page again while it's still loading.
+function reloaded(tabId) {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      browser.tabs.onUpdated.removeListener(loaded);
+      resolve();
+    };
+    // (Firefox says "complete" once or twice more for the page being left, before the new load's "loading")
+    let loading = false;
+    const loaded = (id, change) => {
+      if (id !== tabId) return;
+      if (change.status === "loading") loading = true;
+      else if (change.status === "complete" && loading) done();
+    };
+    const timer = setTimeout(done, RELOAD_WAIT_MS);
+    browser.tabs.onUpdated.addListener(loaded);
+    browser.tabs.reload(tabId).catch(done);
+  });
 }
 
 async function hubState(askedFor) {
@@ -539,6 +765,8 @@ async function hubState(askedFor) {
     servers: helper.hello ? helper.hello.servers : [],
     inUse: [...vpnTabs.values()].map((v) => v.server)[0] || null,
     unlockOn: settings.unlock,
+    adblockOn: settings.adblock,
+    ads: adsStatus(askedFor, tabId),
     loggedIn: Boolean(token),
     tab: tab ? { channel: tab.channel, hevc: tab.hevc, filterOn: filterOn(tab.channel), filter: tab.filter,
       audio: tab.audio, unlock: tab.unlock, via: vpnTabs.has(tabId) } : null,
@@ -577,6 +805,10 @@ browser.runtime.onMessage.addListener((message) => {
         }
         return hubState(message.tabId);
       });
+    case "toggle-adblock":
+      return toggleAdblock(message.tabId).then(() => hubState(message.tabId));
+    case "adblock-log": // what the ad blocker did lately, for problem reports
+      return Promise.resolve(adLog.slice());
     case "retry":
       return Promise.resolve(retryFilter(tabs.get(hubTabId(message.tabId))));
     case "servers":

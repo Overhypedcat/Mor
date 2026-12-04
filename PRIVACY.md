@@ -12,7 +12,8 @@ telemetry. Its developer receives nothing from you.
   policy applies to what it receives.
 - **YouTube Music and YouTube (Google):** to remove a song, Mor searches for it by its name and artist and downloads
   its audio. Google's privacy policy applies to these searches and downloads.
-- **Twitch:** for the 1440p unlock, Mor asks Twitch for the stream you're watching through the VPN server you added,
+- **Twitch:** while an ad is in the stream you're watching, the ad blocker asks Twitch for that channel's stream the
+  way Twitch's other players do. These requests carry the channel's name and no login. For the 1440p unlock, Mor asks Twitch for the stream you're watching through the VPN server you added,
   sending your Twitch login (the same one Firefox already sends Twitch) to Twitch only. Twitch's privacy policy applies.
 - **Your VPN provider:** while a stream plays through the 1440p unlock, that tab's Twitch video goes through the VPN
   server you added. Your VPN provider's privacy policy applies.
@@ -32,8 +33,10 @@ Nothing else is sent anywhere.
 - **Clips Shazam couldn't name:** the last 20 of the short clips of the stream's sound that Shazam had no song for,
   kept in `%LOCALAPPDATA%\Mor\unnamed` (about 10 MB at most; the oldest are removed first), so a song the filter
   missed can be looked into. They are never sent anywhere again.
-- **Your choices:** which channels you switched the music filter on for, and whether the 1440p unlock is on, kept
-  in Firefox's storage for the extension.
+- **Your choices:** which channels you switched the music filter on for, and whether the ad blocker and the 1440p
+  unlock are on, kept in Firefox's storage for the extension.
+- **The ad blocker's notes:** what it did in the streams you watched lately (channel names, playlist addresses,
+  what was blocked), kept in memory only while Firefox runs, never written to disk or sent anywhere.
 
 ## Removing it
 

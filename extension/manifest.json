@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Mor",
-  "version": "1.0.11",
-  "description": "Twitch music filter and 1440p unlock: takes the songs streamers play out of the sound, and plays region-locked 1440p streams through your own VPN.",
+  "version": "2.0.0",
+  "description": "Twitch ad blocker, music filter and 1440p unlock: keeps ads out of live streams, takes the songs streamers play out of the sound, and plays region-locked 1440p streams through your own VPN.",
   "browser_specific_settings": {
     "gecko": {
       "id": "mor@overhypedcat",
@@ -33,12 +33,12 @@
     "*://*.live-video.net/*"
   ],
   "background": {
-    "scripts": ["lib/shared.js", "background/main.js"]
+    "scripts": ["lib/shared.js", "lib/hls.js", "background/adblock.js", "background/main.js"]
   },
   "content_scripts": [
     {
       "matches": ["https://www.twitch.tv/*", "https://m.twitch.tv/*", "https://player.twitch.tv/*"],
-      "js": ["lib/shared.js", "content/player-row.js", "content/twitch.js"],
+      "js": ["lib/shared.js", "content/player-row.js", "content/ad-banner.js", "content/twitch.js"],
       "run_at": "document_idle",
       "all_frames": false
     }

@@ -186,6 +186,33 @@ const Mor = (() => {
     return { text: f.state === "filtering" ? "Removing song" : "Listening", problem: false, detail: null };
   }
 
+  // What the ad blocker says in the hub: what went wrong (a few words, the whole story under them), else what it's
+  // doing in the tab's stream. ads: the tab's blocker's status ({activity, problem, breaks}), or null with no stream
+  // seen yet. -> {text, detail, kind ('bad', 'on' while an ad is being blocked, or '')}, or null when it's off.
+  // switchError: why the last press of its switch didn't switch it (shown whether it's on or off).
+  function adsText(on, ads, switchError) {
+    if (switchError) return { text: "Not switched", detail: switchError, kind: "bad" };
+    if (!on) return null;
+    if (ads && ads.problem) {
+      const [text, detail] = splitProblem(ads.problem);
+      return { text, detail, kind: "bad" };
+    }
+    if (!ads || !ads.activity) return { text: "Waiting for stream", detail: null, kind: "" };
+    if (ads.banner) return { text: ads.activity, detail: null, kind: "on" };
+    const count = ads.breaks > 0 ? `${ads.breaks} ad break${ads.breaks === 1 ? "" : "s"} blocked` : null;
+    return { text: count || ads.activity, detail: null, kind: "" };
+  }
+
+  // The video the ad blocker's banner belongs on, among a page's: the stream being watched. That is Twitch's main
+  // player ("site", or "site_mini" while the stream plays on in the corner of another page) when it's playing,
+  // else whatever plays, else the largest. videos: [{video, area, playing, type}]. -> the video, or null.
+  function streamVideo(videos) {
+    const largest = (list) => list.reduce((best, v) => (!best || v.area > best.area ? v : best), null);
+    const playing = videos.filter((v) => v.playing);
+    const pick = largest(playing.filter((v) => /^site/.test(v.type || ""))) || largest(playing) || largest(videos);
+    return pick ? pick.video : null;
+  }
+
   // Which Mor this is, as the hub says it at its foot.
   function versionLabel(version) {
     return version ? `Version ${version}` : "";
@@ -210,7 +237,7 @@ const Mor = (() => {
   }
 
   return { helperOutdated, isQuality, qualities, unlockedOnly, needsVpn, usherChannel, pageChannel, parseStatus, applyStatus,
-    toBase64, fromBase64, serverLabel, rowText, splitProblem, secondsLeft, fetching, versionLabel, SEP };
+    toBase64, fromBase64, serverLabel, rowText, adsText, streamVideo, splitProblem, secondsLeft, fetching, versionLabel, SEP };
 })();
 
 if (typeof module !== "undefined") module.exports = Mor;

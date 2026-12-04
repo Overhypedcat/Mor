@@ -167,3 +167,31 @@ test("the hub's foot says which Mor this is", () => {
   assert.strictEqual(Mor.versionLabel("1.0.11"), "Version 1.0.11");
   assert.strictEqual(Mor.versionLabel(undefined), "");
 });
+
+test("the ad blocker's line in the hub: a problem first, else what it's doing, else what it has blocked", () => {
+  assert.strictEqual(Mor.adsText(false, { activity: "No ads so far" }), null); // off: no line
+  assert.deepStrictEqual(Mor.adsText(false, null, "The ad blocker couldn't be switched: disk full"),
+    { text: "Not switched", detail: "The ad blocker couldn't be switched: disk full", kind: "bad" });
+  assert.deepStrictEqual(Mor.adsText(true, null), { text: "Waiting for stream", detail: null, kind: "" });
+  assert.deepStrictEqual(Mor.adsText(true, { activity: "No ads so far", problem: null, banner: null, breaks: 0 }),
+    { text: "No ads so far", detail: null, kind: "" });
+  assert.deepStrictEqual(Mor.adsText(true, { activity: "Blocking ads (480p)", problem: null,
+    banner: "Blocking ads (480p)", breaks: 1 }), { text: "Blocking ads (480p)", detail: null, kind: "on" });
+  assert.deepStrictEqual(Mor.adsText(true, { activity: "Ad break over", problem: null, banner: null, breaks: 1 }),
+    { text: "1 ad break blocked", detail: null, kind: "" });
+  assert.strictEqual(Mor.adsText(true, { activity: "Ad break over", banner: null, breaks: 3 }).text, "3 ad breaks blocked");
+  assert.deepStrictEqual(Mor.adsText(true, { activity: "Blocking ads", banner: "Blocking ads", breaks: 0,
+    problem: "No ad-free stream | Twitch refused the ad-free streams: site: no access token" }),
+  { text: "No ad-free stream", detail: "Twitch refused the ad-free streams: site: no access token", kind: "bad" });
+});
+
+test("the ad blocker's banner goes on the stream being watched, not on a preview", () => {
+  const v = (video, area, playing, type) => ({ video, area, playing, type });
+  // Twitch's front page: its large preview, and the stream playing on in the small player
+  assert.strictEqual(Mor.streamVideo([v("preview", 500, false, "frontpage"), v("mini", 100, true, "site_mini")]), "mini");
+  assert.strictEqual(Mor.streamVideo([v("preview", 500, true, "frontpage"), v("mini", 100, true, "site_mini")]), "mini");
+  assert.strictEqual(Mor.streamVideo([v("main", 900, true, "site")]), "main");
+  assert.strictEqual(Mor.streamVideo([v("a", 10, true, null), v("b", 20, true, null)]), "b"); // a page with no types
+  assert.strictEqual(Mor.streamVideo([v("a", 10, false, "site"), v("b", 20, false, null)]), "b"); // nothing plays
+  assert.strictEqual(Mor.streamVideo([]), null);
+});

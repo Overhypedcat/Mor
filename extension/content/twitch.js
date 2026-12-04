@@ -1,6 +1,6 @@
-// Mor in a Twitch tab: tells the background which channel's live stream the page shows, and, with the music filter
-// on for that channel, sends the player's sound through the filter (audio/filter-worklet.js) on its way to the
-// speakers. Each stream (a new channel, a new player) is a fresh filter, as each stream starts with nothing
+// Mor in a Twitch tab: tells the background which channel's live stream the page shows, shows the ad blocker's
+// banner on the player, and, with the music filter on for that channel, sends the player's sound through the
+// filter (audio/filter-worklet.js) on its way to the speakers. Each stream (a new channel, a new player) is a fresh filter, as each stream starts with nothing
 // learned. Off, the sound goes straight through as Twitch plays it.
 "use strict";
 
@@ -35,6 +35,9 @@
     if (sid) tell({ type: "retry", sid });
     else startAgain();
   });
+
+  let ads = null; // the ad blocker's banner, as the background last said: {banner, until}
+  let banner = null; // made when there's first something to show
 
   function tell(message) {
     try { port.postMessage(message); } catch (error) { /* the background is reloading: it asks again */ }
@@ -223,6 +226,9 @@
       startAgain();
     } else if (message.type === "state") {
       filterState = message.filter;
+    } else if (message.type === "ads") {
+      ads = message;
+      showBanner();
     } else if (message.type === "copy" && message.sid === sid) {
       onCopyPart(message);
     } else if (message.type === "playing" && message.sid === sid && node) {
@@ -300,7 +306,35 @@
     row.update({ on: wanted, filter: filterState, audio: audioProblem, running: Boolean(sid || (audioProblem && !frameLost)) });
   }
 
+  // the ad blocker's banner, at the top left of the player it's blocking an ad in
+  function showBanner() {
+    const text = AdBanner.textAt(ads, Date.now());
+    if (!text && !banner) return;
+    if (!banner) banner = new AdBanner.Banner();
+    const v = text ? Mor.streamVideo([...document.querySelectorAll("video")].map((video) => {
+      const r = video.getBoundingClientRect();
+      const player = video.closest("[data-a-player-type]");
+      return { video, area: r.width * r.height, playing: !video.paused && video.readyState >= 2,
+        type: player ? player.getAttribute("data-a-player-type") : null };
+    })) : null;
+    const container = v && (v.closest(".video-player__container") || v.parentElement);
+    banner.show(container, text, container ? headerReach(container) : 0);
+  }
+
+  // How far down Twitch's own header over the player (the channel's picture and name, in theatre mode and
+  // fullscreen, while the mouse is on the player) reaches from the player's top; 0 while it isn't shown.
+  function headerReach(container) {
+    const bar = container.querySelector(".top-bar");
+    if (!bar || !bar.querySelector('[class*="stream-info-card"]')) return 0;
+    for (let e = bar; e && e !== container; e = e.parentElement) {
+      const style = getComputedStyle(e);
+      if (Number(style.opacity) === 0 || style.visibility === "hidden" || style.display === "none") return 0;
+    }
+    return Math.max(0, Math.round(bar.getBoundingClientRect().bottom - container.getBoundingClientRect().top));
+  }
+
   tell({ type: "page", channel: (channel = Mor.pageChannel(location.href)), hevc });
   setInterval(tick, 500);
   setInterval(showRow, 100);
+  setInterval(showBanner, 500);
 })();

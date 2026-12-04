@@ -29,7 +29,8 @@ function show(el, visible) { el.hidden = !visible; }
 
 function renderHelper() {
   const h = state.helper;
-  // without its helper, nothing else works: the hub shows how to set it up instead
+  // without its helper, the music filter and the unlock don't work: the hub shows how to set it up instead (the ad
+  // blocker needs no helper)
   show($("setup"), Boolean(h.missing));
   for (const id of ["filter-card", "unlock-card"]) show($(id), !h.missing);
   const el = $("helper");
@@ -75,10 +76,25 @@ function renderFilter() {
   $("filter-wait").textContent = wait > 0 ? `${wait} s` : "";
 }
 
+let adsPending = false; // the ad blocker's switch was pressed and its answer isn't in yet: the next press waits
+const ADS_ERROR_KEPT_MS = 30000;
+let adsErrorTimer = null;
+let adsError = null; // why the last press didn't switch it; gone with the next press that does
+
+function renderAds() {
+  setSwitch($("ads-switch"), state.adblockOn, !adsPending);
+  $("ads-sub").textContent = "Every channel";
+  const line = Mor.adsText(state.adblockOn, state.ads, adsError);
+  show($("ads-status"), Boolean(line));
+  if (line) showStatus("ads", line.text, line.detail, line.kind);
+}
+
 function unlockReadiness() {
   const missing = [];
   if (!state.loggedIn) missing.push("Twitch login");
-  if (servers.length === 0) missing.push("VPN server");
+  // (the servers are the helper's to tell: none known while it isn't connected doesn't mean none added)
+  if (servers.length === 0 && state.helper.connected) missing.push("VPN server");
+  if (missing.length === 0 && servers.length === 0) return ["", false];
   if (state.helper.connected && state.helper.tunnel === false) missing.push("tunnel program");
   if (missing.length) return [`Needs ${missing.join(", ")}`, false];
   return [`${servers.length} server${servers.length === 1 ? "" : "s"}`, true];
@@ -86,7 +102,7 @@ function unlockReadiness() {
 
 function renderUnlock() {
   const [readiness, ready] = unlockReadiness();
-  $("unlock-sub").textContent = state.unlockOn ? readiness : "Off";
+  $("unlock-sub").textContent = readiness;
   setSwitch($("unlock-switch"), state.unlockOn);
   const tab = state.tab;
   const u = tab && tab.unlock;
@@ -159,13 +175,17 @@ function crossIcon() {
 function render() {
   if (!state) return;
   renderHelper();
+  renderAds();
   renderFilter();
   renderUnlock();
   renderServers();
 }
 
 async function refresh() {
-  state = await browser.runtime.sendMessage({ type: "hub-state", tabId });
+  const next = await browser.runtime.sendMessage({ type: "hub-state", tabId });
+  // (an answer from before the ad blocker's switch was pressed must not show it flipping back)
+  if (adsPending && state) next.adblockOn = state.adblockOn;
+  state = next;
   if (state.helper.connected && !servers.length && state.servers.length) servers = state.servers;
   render();
 }
@@ -190,6 +210,27 @@ $("setup-check").addEventListener("click", async () => {
 $("filter-switch").addEventListener("click", async () => {
   state = await browser.runtime.sendMessage({ type: "toggle-filter", tabId }) || state;
   render();
+});
+
+$("ads-switch").addEventListener("click", async () => {
+  if (adsPending || !state) return; // (one press, one switch: each reloads the stream)
+  adsPending = true;
+  const was = state.adblockOn;
+  state.adblockOn = !was; // (shown at once; the answer comes when the stream has started again)
+  render();
+  try {
+    state = await browser.runtime.sendMessage({ type: "toggle-adblock", tabId }) || state;
+    adsError = null;
+  } catch (error) {
+    state.adblockOn = was;
+    adsError = `The ad blocker couldn't be switched: ${error.message}`;
+    // (nothing is left failing, the switch is as it was: said for a while, like the ad blocker's own problems)
+    clearTimeout(adsErrorTimer);
+    adsErrorTimer = setTimeout(() => { adsError = null; render(); }, ADS_ERROR_KEPT_MS);
+  } finally {
+    adsPending = false;
+    render();
+  }
 });
 
 $("unlock-switch").addEventListener("click", async () => {

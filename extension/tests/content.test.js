@@ -29,6 +29,7 @@ function load() {
   const pageWindow = { stuck: false };
   const frames = [];
   const rows = [];
+  const banners = [];
   const intervals = [];
   const makeContext = (win = pageWindow) => ({
     state: (win.stuck = win.stuck || !sound.can) ? "suspended" : "running",
@@ -109,9 +110,10 @@ function load() {
     WeakMap, Date: Clock, Math, URL, Promise, Error, JSON, ArrayBuffer, Uint8Array, Int16Array, console,
     setInterval: (fn) => { intervals.push(fn); return 0; },
     rows,
+    banners,
     // (the wait for the sound's start, cut short; counted, for settle below)
     setTimeout: (fn) => { waits.count += 1; return setTimeout(() => { waits.count -= 1; fn(); }, 1); },
-    getComputedStyle: () => ({ opacity: "0", visibility: "visible", position: "relative" }),
+    getComputedStyle: (e) => (e && e.shown) || { opacity: "0", visibility: "visible", position: "relative" },
     atob: (s) => Buffer.from(s, "base64").toString("binary"),
     btoa: (s) => Buffer.from(s, "binary").toString("base64"),
   };
@@ -121,13 +123,18 @@ function load() {
   // the player's row needs a real page; here it's a stand-in that draws nothing
   vm.runInContext("var PlayerRow = { Row: class { constructor(onRetry) { this.onRetry = onRetry; rows.push(this); } "
     + "place() {} remove() {} update(model) { this.model = model; } } };", sandbox);
+  vm.runInContext("var AdBanner = { textAt: (ads, now) => (ads && ads.banner && now < ads.until ? ads.banner : null), "
+    + "Banner: class { constructor() { banners.push(this); } show(container, text, below) { this.container = container; this.text = text; this.below = below; } } };", sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../content/twitch.js"), "utf8"), sandbox);
   const video = (id, size = 1000) => {
-    const within = { querySelector: () => within }; // Twitch's player around it, its controls, their right group
-    return { id, paused: false, getBoundingClientRect: () => ({ width: size, height: size / 2 }), closest: () => within };
+    // Twitch's player around it, its controls, their right group; header: Twitch's own header over the player
+    const within = { header: null, querySelector: (selector) => (selector === ".top-bar" ? within.header : within),
+      getAttribute: () => (id === "preview" ? "frontpage" : "site"), getBoundingClientRect: () => ({ top: 10 }) };
+    return { id, paused: false, readyState: 4, getBoundingClientRect: () => ({ width: size, height: size / 2 }),
+      closest: () => within };
   };
   return {
-    sent, videos, sources, nodes, context, contexts, frames, page, video, sound, clock,
+    sent, videos, sources, nodes, context, contexts, frames, page, video, sound, clock, banners, intervals,
     row: () => { intervals[1](); return rows[0]; }, // the player's row, as last drawn
     starts: () => sent.filter((m) => m.type === "filter-start").length,
     settle,
@@ -316,4 +323,35 @@ test("switched off: the sound goes straight through again", async () => {
   await t.say({ type: "filter", on: false });
   assert.ok(t.sent.some((m) => m.type === "filter-stop"));
   assert.deepStrictEqual(t.sources[0].to, [t.context.destination]);
+});
+
+test("the ad blocker's banner shows on the player while an ad is blocked, and goes at its end by itself", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(t.video("preview", 200), stream);
+  await t.say({ type: "ads", banner: null, until: 0 });
+  assert.strictEqual(t.banners.length, 0); // nothing to show: nothing made
+  await t.say({ type: "ads", banner: "Blocking ads (480p)", until: Date.now() + 15000 });
+  assert.strictEqual(t.banners[0].text, "Blocking ads (480p)");
+  assert.strictEqual(t.banners[0].container, stream.closest()); // on the stream's player, not the preview's
+  assert.strictEqual(t.banners[0].below, 0);
+  // Twitch's header over the player (theatre mode, the mouse on it): the banner goes under it, and back up after
+  const header = { parentElement: stream.closest(), querySelector: () => ({}), getBoundingClientRect: () => ({ bottom: 114 }),
+    shown: { opacity: "1", visibility: "visible", display: "block" } };
+  stream.closest().header = header;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].below, 104);
+  header.shown = { opacity: "0", visibility: "visible", display: "block" };
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].below, 0);
+  stream.closest().header = null;
+  t.clock.ahead = 16000; // no playlist with an ad since: its end has passed
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].text, null);
+  t.clock.ahead = 0;
+  await t.say({ type: "ads", banner: "Blocking ads", until: Date.now() + 15000 });
+  assert.strictEqual(t.banners[0].text, "Blocking ads");
+  await t.say({ type: "ads", banner: null, until: 0 }); // the break is over
+  assert.strictEqual(t.banners[0].text, null);
+  assert.strictEqual(t.banners.length, 1);
 });
