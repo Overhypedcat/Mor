@@ -10,7 +10,7 @@ the helper's Python, which has `requests`:
 AMO's limits on listing edits escalate (a burst of retries once cost a day without API access), so this sends each
 request once, a few seconds apart, and never tries again: the first refusal for too many requests stops the whole
 run and says how long AMO asks to wait. A run is a handful of requests: one for the texts, one to list the old
-screenshots, one per new screenshot, one per old one taken down. New screenshots go up before the old ones come
+screenshots, two per new screenshot (the picture, then its caption), one per old one taken down. New screenshots go up before the old ones come
 down, so a refused upload never leaves the page without any.
 """
 import base64
@@ -108,9 +108,12 @@ def put_images(dry):
         return
     old = [p["id"] for p in listed.json().get("previews", [])]
     for i, (name, caption) in enumerate(shots):
-        if send(f"screenshot {name}", "POST", API + "/previews/",
-                files={"image": (name, (STORE / name).read_bytes(), "image/png")},
-                data={"caption": json.dumps({LOCALE: caption.strip()}), "position": str(len(old) + i)}) is None:
+        # (the picture goes up as a file, its caption after it as JSON: AMO takes a caption only as an object)
+        made = send(f"screenshot {name}", "POST", API + "/previews/",
+                    files={"image": (name, (STORE / name).read_bytes(), "image/png")},
+                    data={"position": str(len(old) + i)})
+        if made is None or send(f"caption of {name}", "PATCH", f"{API}/previews/{made.json()['id']}/",
+                                json={"caption": {LOCALE: caption.strip()}}) is None:
             print("The old screenshots stay; the new ones that went up are there beside them.")
             return
     for preview in old:
