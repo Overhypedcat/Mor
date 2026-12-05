@@ -32,7 +32,8 @@ FrankerFaceZ.
   hang, and Mor's hub says why ("No ad-free copy").
 - When there is nothing to wait on either (an ad at the very start of a stream) and no copy is free of it, the
   player is covered black with the time left in the middle ("Ad ends in 0:32"), and the ad's sound is off. Both
-  are undone by themselves when the ad is over; a sound you had muted yourself stays muted.
+  are undone by themselves when the ad is over, and Twitch's player starts again once so its sound is in step;
+  a sound you had muted yourself stays muted.
 - Twitch's banner and display ads on the page are refused.
 
 ### Music remover: take the songs out of a Twitch stream's sound
@@ -107,7 +108,7 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    player and turns its sound off until the ad's end, which Twitch's playlist gives (each ad's start and length),
    counted from how far the picture plays behind the newest video it has.
 6. Two playlists in a row without ad pieces end the break: the player gets Twitch's own playlist again, shifted to
-   the numbers it has reached. When an ad-free copy played, Twitch's player (not the page) is started again once, so
+   the numbers it has reached. When an ad-free copy or the ad itself played, Twitch's player (not the page) is started again once, so
    its sound is in step with its picture.
 
 ### The music filter

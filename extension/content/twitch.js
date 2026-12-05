@@ -45,6 +45,9 @@
   const COVER_MARGIN_MS = 2000; // the cover stays this long past the end it counts to (the newest segment isn't
   // buffered yet when the time is counted)
   const COVER_STALE_MS = 15000; // a cover with no end given, not told again for this long, is dropped
+  // a new count up to this much shorter, or up to COVER_LONGER_MS longer, than the running one leaves it running
+  const COVER_EVEN_MS = 3000;
+  const COVER_LONGER_MS = 1000;
 
   function tell(message) {
     try { port.postMessage(message); } catch (error) { /* the background is reloading: it asks again */ }
@@ -247,6 +250,11 @@
       const video = watchedVideo();
       const done = MorPlayerRestart.restart(video && (video.wrappedJSObject || video), page,
         typeof cloneInto === "function" ? cloneInto : undefined);
+      // (started live, past the ad: its cover goes now; not started, its count runs on to the ad's end)
+      if (done.ok) {
+        covering = null;
+        showBanner();
+      }
       tell({ type: "player-restart", ok: done.ok, why: done.why || null, how: done.how || null });
     }
   });
@@ -362,7 +370,16 @@
     // (each time it's told, the count starts again from where the player stands; told off, the count it has runs
     // out by itself, so the ad it was counting is covered to its end: a cover with no end given goes at once)
     if (told && v && (!covering || covering.told !== told || covering.video !== v)) {
-      covering = { told, cover: told, video: v, start: v.currentTime, lead: leadMs(v) };
+      const fresh = { told, cover: told, video: v, start: v.currentTime, lead: leadMs(v) };
+      // (a new count within a segment or so of the running one is the playlist's and the buffer's own unevenness,
+      // not news: the running one goes on, so the time counts down evenly; a real change, such as a break's next
+      // ad, is taken)
+      const running = covering && covering.video === v && covering.cover.endsInMs != null && told.endsInMs != null
+        ? AdBanner.coverLeft(covering.cover, covering.lead, (v.currentTime - covering.start) * 1000) : null;
+      // (a longer one is taken sooner: the cover mustn't go before the ad)
+      const apart = running == null ? null : AdBanner.coverLeft(fresh.cover, fresh.lead, 0) - running;
+      const keep = apart != null && apart > -COVER_EVEN_MS && apart < COVER_LONGER_MS;
+      covering = keep ? { ...covering, told } : fresh;
     } else if (!told && covering && covering.cover.endsInMs == null) {
       covering = null;
     }

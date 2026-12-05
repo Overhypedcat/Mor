@@ -144,7 +144,7 @@ function load() {
       getBoundingClientRect: () => ({ width: size, height: size / 2 }), closest: () => within };
   };
   return {
-    sent, videos, sources, nodes, context, contexts, frames, page, video, sound, clock, banners, intervals,
+    sandbox, sent, videos, sources, nodes, context, contexts, frames, page, video, sound, clock, banners, intervals,
     row: () => { intervals[1](); return rows[0]; }, // the player's row, as last drawn
     starts: () => sent.filter((m) => m.type === "filter-start").length,
     settle,
@@ -505,4 +505,54 @@ test("a covered ad's player starting again on the same video counts on from what
   t.intervals[2]();
   assert.strictEqual(t.banners[0].time, null, "over: not hours of cover");
   assert.strictEqual(stream.muted, false);
+});
+
+test("a covered ad's time counts down evenly through the playlist's own unevenness, and takes a real change", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  stream.currentTime = 105;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:22");
+  // told again, 2 s off the running count (a segment the playlist lists before the player has it)
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 20000, at: Date.now() } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:22");
+  // told again: the break's next ad, 15 s more
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 35000, at: Date.now() } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:35");
+});
+
+test("Twitch's player started again after a covered ad takes the cover off at once", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: null });
+  await t.say({ type: "restart-player" });
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null);
+  assert.strictEqual(stream.muted, false);
+});
+
+test("a restart of Twitch's player that fails leaves a covered ad covered to the end of its count", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  vm.runInContext("MorPlayerRestart.restart = () => ({ ok: false, why: 'not found' });", t.sandbox);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: null });
+  await t.say({ type: "restart-player" });
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
+  assert.strictEqual(stream.muted, true);
+});
+
+test("a covered ad's count that turns out over a second longer is taken at once", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 25500, at: Date.now() } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:29");
 });

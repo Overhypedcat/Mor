@@ -2014,3 +2014,17 @@ test("a covered ad is told to the page with every poll, so its count starts afre
   assert.ok(c.changes > changes);
   assert.strictEqual(c.status().cover.at, c.now);
 });
+
+test("an ad that played starts Twitch's player again when its break is over, and its cover goes with it", async () => {
+  const c = await watching();
+  let restarts = 0;
+  c.blocker.restart = () => { restarts += 1; };
+  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
+  await c.poll(NATIVE_1080, media("n", 0, "aaa", true)); // a pre-roll: it plays, covered
+  assert.ok(c.status().cover);
+  c.now += 30000;
+  await c.poll(NATIVE_1080, media("n", 15, "llll", false));
+  await c.poll(NATIVE_1080, media("n", 16, "llll", false));
+  assert.strictEqual(restarts, 1, "so its sound is in step");
+  assert.strictEqual(c.status().cover, null, "it starts live, past the ad");
+});

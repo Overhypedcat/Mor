@@ -274,7 +274,9 @@ const MorAdblock = (() => {
       this.standalone = false;
       this.quiet = false; // standalone and not the stream watched: it shows no banner
       this.inAdBreak = false;
-      this.copyServed = false; // an ad-free copy played in this break (Twitch's player starts again at its end)
+      // an ad-free copy, or the ad itself, played in this break (Twitch's player starts again at its end, so its
+      // sound is in step: both put it out of step)
+      this.copyServed = false;
       this.lastSeen = now;
       this.loadedAt = now;
       this.pendingMasters = new Map(); // player type -> its list of qualities being asked for ahead of a break
@@ -840,6 +842,7 @@ const MorAdblock = (() => {
             : "an ad-free stream is still being looked for, and Twitch's player had nothing else to play";
         }
         quality.adPlayed = true;
+        if (loud) session.copyServed = true;
         if (loud) this.adGotThrough(session, why);
         if (loud) this.followCover(session, playlist, body, true, now);
         this.say(session, waiting ? "No ad-free stream yet, the ad plays meanwhile" : "No ad-free stream, the ad plays",
@@ -911,7 +914,12 @@ const MorAdblock = (() => {
       }
       this.restarts.push(now);
       this.stopRestartRetry();
-      this.log(`Starting Twitch's player again on ${session.channel}, so its sound is in step after the ad-free copy`);
+      this.log(`Starting Twitch's player again on ${session.channel}, so its sound is in step after the break`);
+      if (this.cover) { // (it starts live, past the ad)
+        this.cover = null;
+        this.log("Ad cover off: the player starts again past the ad");
+        this.changed();
+      }
       this.restart();
     }
 
