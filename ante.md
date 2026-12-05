@@ -1,0 +1,255 @@
+# Ante spec: Mor Asistant
+<!-- ante-format 3 -->
+
+> Written in Ante for the builder. Conventions:
+> - Parts form a tree. `in` names the containing part; `-` means top level.
+> - `kind` gives the part's category and, in parentheses, what that category means.
+> - Other fields are the author's answers. A missing field is unanswered: choose sensibly and state the choice.
+> - `tech.<key>: decide` leaves that technical choice to you.
+> - Links read `from -> to: what passes between them`.
+> - Flow steps run in listed order. A `question` jumps along its branches; an `end` stops. `by` names the part doing the step.
+> - Values are single lines; `\n` is a line break. `[Name]` after an id is a reminder of that part's name.
+> - `## Style` is the look of the software; `decide` leaves a value to you.
+> - `## Screens` sketches each page on a frame of `frame` pixels: shapes at `x,y` with size `WxH`, later ones drawn on top, a shape inside another listed under it. The sketch is a reference: build the page responsive, as each shape's text and `note` say.
+> - In a screen, `-> P5` goes to page P5, or opens it if it is a dialog, sheet or pop-up; `=> P7` sends to part P7; `-> close` closes the dialog it is on.
+
+Status: 2.0.9 released (store and GitHub); 2.0.10 (Twitch's small player above the chat hidden at breaks) submitted to the store, 2026-12-05.
+
+## Overview
+Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's ads are replaced by the stream itself, the songs a streamer plays can be taken out of the stream's sound, and 1440p is unlocked through the viewer's own WireGuard VPN. It is a Firefox extension, whose popup (the hub) is where everything is switched and seen, plus a windowless Windows helper that runs only while the extension needs it. The ad blocker lives entirely in the extension; the music filter and the unlock need the helper.
+
+## Parts
+### P1: Viewer
+- kind: user (a person or role who uses or is affected by the software; context only, nothing to build)
+- in: -
+- does: Watches Twitch in Firefox on a Windows PC
+- wants: No ads, streams without the streamer's music when they choose, 1440p where Twitch keeps it from them; to see what Mor is doing and to report it when it fails
+
+### P2: Mor extension
+- kind: frontend (the user-facing application: a web app, desktop app or mobile app; its pages go inside it)
+- in: -
+- does: Works in the Twitch tab: blocks ads, filters music, unlocks quality; the hub is its one place of control
+- users: The viewer, from the toolbar button (hub) and Twitch's own player controls
+- tech.platform: Firefox desktop extension (Manifest V2, add-on id mor@overhypedcat), Firefox 140 and later
+- tech.framework: Plain JavaScript, no build step; tests run under node --test
+
+### P3: Hub
+- kind: page (one page, screen or window of a frontend)
+- in: P2 [Mor extension]
+- does: The extension's popup: the only place Mor is switched and its state shown
+- shows: The Twitch tab Mor works in (even when opened from another tab); the ad blocker's card (on by default, what it is doing, what went wrong); the music filter's card (off by default, switched per channel; its step in a few words, the whole story underneath); the 1440p unlock and its VPN configs; a setup card when the helper is missing or older; the version at its foot
+- actions: Switch each feature; retry the music filter; report a failure (a flag in each status row saves a report on the PC); add or remove a VPN config
+
+### P4: Background
+- kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
+- in: P2 [Mor extension]
+- does: The extension's centre (background/main.js): keeps the helper connection, routes the Twitch tab's requests, holds each tab's state and the switches, answers the hub
+- trigger: Firefox starting, a Twitch tab's requests and messages, the hub opening
+- result: Usher and media playlists handed to the ad blocker; the unlock's playlist swapped in and that tab's video routed through the SOCKS tunnel; status for the hub and the page
+- tech.language: JavaScript
+- tech.runtime: Firefox background page
+
+### P5: Ad blocker
+- kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
+- in: P2 [Mor extension]
+- does: Replaces Twitch's stitched ads with the same stream from another of Twitch's players (background/adblock.js, lib/hls.js; a port of Twitch Morphed's, extended from vaft and Purple AdBlock)
+- trigger: Each usher and media playlist of a Twitch tab, read with filterResponseData (one Blocker per tab)
+- result: The player gets the ad-free copy's pieces in place of the ad's, numbered on; with no clean copy the ad is cut and the player waits; an ad that still reaches the player is covered; ads.twitch.tv is refused
+- tech.language: JavaScript
+- tech.runtime: Firefox background page
+
+### P6: Twitch page scripts
+- kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
+- in: P2 [Mor extension]
+- does: Mor inside the Twitch page (content/twitch.js, ad-banner.js, media-watch.js, player-restart.js, player-row.js): takes the stream's sound for the music filter, shows Mor's words on the player, covers ads, restarts Twitch's player after a break
+- trigger: A Twitch channel page loading, the player's video changing, messages from the background
+- result: The music filter's few words in Twitch's control bar; the "Waiting for ad-free feed" label; the black ad cover with "Ad ends in m:ss" and the sound off; a player restart at a break's end so sound and picture are in step; the player's sound-picture positions in the ad blocker's log
+- tech.language: JavaScript
+- tech.runtime: Content scripts on www.twitch.tv and m.twitch.tv
+
+### P7: Page token script
+- kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
+- in: P2 [Mor extension]
+- does: Makes the page ask Twitch for its own stream as the popout player while the ad blocker is on (content/token-type.js in the page's own world, token-type-relay.js beside it)
+- trigger: The page's own PlaybackAccessToken request
+- result: That request goes out with playerType popout; what it was asked as goes to the ad blocker's log; off when the ad blocker is (page localStorage mor-adblock-off)
+- tech.language: JavaScript
+- tech.runtime: Content script in the page's MAIN world, at document_start
+
+### P8: Mini player hider
+- kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
+- in: P2 [Mor extension]
+- does: Hides Twitch's small picture-by-picture player above the chat, and what it leaves there, while the ad blocker is on (content/mini-player.js and .css)
+- trigger: Twitch opening that player at an ad break
+- result: Nothing of it shows; its video is muted and gets its sound back when it leaves or the ad blocker is switched off; never anything in or holding the main player, the chat or the page; what was hidden is named in the ad blocker's log
+- tech.language: JavaScript and CSS
+- tech.runtime: Content script and stylesheet at document_start
+
+### P9: Filter worklet
+- kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
+- in: P2 [Mor extension]
+- does: Subtracts the lined-up song from the stream's sound in the tab (audio/filter-worklet.js, a sample-exact port of the helper's canceller.py and relay.Filter)
+- trigger: The music filter on for the channel and a song lined up
+- result: The stream plays without the song; checked against the Python original by tests/filter.test.js with fixtures/filter.bin
+- tech.language: JavaScript
+- tech.runtime: AudioWorklet
+
+### P10: Mor Helper
+- kind: group (groups parts that belong together, such as a subsystem; the parts are inside it)
+- in: -
+- does: The Windows side of Mor, windowless, started by Firefox through native messaging only while the extension needs it; does the music filter's and the unlock's work
+- tech.stack: Python 3 (helper/mor_helper), started by a C# launcher (MorHelper.exe); installed with Install Mor.cmd from the GitHub release
+
+### P11: Host
+- kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
+- in: P10 [Mor Helper]
+- does: Speaks native messaging with the extension and hands each message to its part (host.py, launcher/MorHelper.cs, netcompat.py: yt-dlp before streamlink)
+- trigger: Firefox connecting the helper; each message from the extension
+- result: Answers and status back to the extension; the helper ends when the extension lets it go
+- tech.language: Python, C# launcher
+- tech.runtime: Windows, native messaging host
+
+### P12: Music filter
+- kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
+- in: P10 [Mor Helper]
+- does: Names the song the streamer plays and lines up its clean copy (musicfilter/relay.py, session.py, songs.py, align.py, canceller.py, unnamed.py)
+- trigger: The stream's sound arriving while the filter is on for the channel
+- result: A 5 s clip every 20 s to Shazam (songs heard before are looked for locally first; a shared request budget across tabs); the clean copy from YouTube Music, then YouTube (top 3 each), cached; the copy lined up (bar 14) and its samples sent to the worklet; status words for the pill and hub
+- tech.language: Python
+- tech.runtime: The helper's process
+
+### P13: 1440p unlock
+- kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
+- in: P10 [Mor Helper]
+- does: Asks Twitch for the stream's list of qualities through the viewer's WireGuard VPN (unlock.py, vpn.py)
+- trigger: A stream's first playlist request in a tab, while the unlock is on
+- result: Twitch's list as seen through the VPN (streamlink over wireproxy), and a SOCKS port for the tab's video
+- tech.language: Python
+- tech.runtime: The helper's process, with wireproxy
+
+### P14: Reports and logs
+- kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
+- in: P10 [Mor Helper]
+- does: Writes what Mor did to disk, detailed, so failures can be understood afterwards (reports.py, the helper's and the ad blocker's logs)
+- trigger: Log lines from the helper and the extension; a report pressed in the hub
+- result: helper.log and adblock.log; a report folder (report.json, log.txt and, for the music filter, the last 60 s of the stream's sound)
+- tech.language: Python
+- tech.runtime: The helper's process
+
+### P15: Mor data folder
+- kind: files (files and media kept on disk or in object storage, such as uploads, exports or backups)
+- in: -
+- does: %LOCALAPPDATA%\\Mor: logs, reports, the song cache, local song prints, the last 20 clips Shazam couldn't name; the VPN configs in %APPDATA%\\Mor\\vpn
+- lifetime: Song cache up to 1 GB; the latest reports and 20 unnamed clips kept; logs rolled
+- access: The helper only; nothing is sent anywhere
+- tech.storage: Plain files on the PC (WAV, JSON, text logs)
+
+### P16: Extension storage
+- kind: database (structured persistent data the software stores and queries)
+- in: -
+- does: The extension's settings (browser.storage.local)
+- records: adblock (on unless false); filterOn (channels the music filter is on for); unlock (its switch and settings); debug flags (debugAdLog, debugFakeAd, debugAdNoCopy)
+- lifetime: Kept while the extension is installed
+- access: The extension's background, hub and content scripts
+- tech.storage: browser.storage.local
+
+### P17: Twitch
+- kind: external (a third-party API or platform the software uses but does not build, such as payments, email, maps, AI or sign-in)
+- in: -
+- does: The streams: stream tokens (GQL PlaybackAccessToken), usher lists of qualities, media playlists and video pieces
+- which: gql.twitch.tv, usher.ttvnw.net, *.ttvnw.net and *.live-video.net
+- account: The viewer's own Twitch login, read from Firefox's cookie per request, never stored or logged
+- tech.api: GQL over HTTPS (PlaybackAccessToken), HLS playlists
+
+### P18: Shazam
+- kind: external (a third-party API or platform the software uses but does not build, such as payments, email, maps, AI or sign-in)
+- in: -
+- does: Names the song in a 5 s clip of the stream's sound
+- which: Shazam's recognition service, through the helper
+- account: None; rate-limited per PC, which the request budget respects
+- tech.api: Shazam's recognition API, from Python
+
+### P19: YouTube Music and YouTube
+- kind: external (a third-party API or platform the software uses but does not build, such as payments, email, maps, AI or sign-in)
+- in: -
+- does: Source of each named song's clean copy
+- which: YouTube Music, then YouTube, through yt-dlp
+- account: None
+- tech.api: yt-dlp (YouTube waits ~5-6 s before each download)
+
+### P20: WireGuard VPN server
+- kind: external (a third-party API or platform the software uses but does not build, such as payments, email, maps, AI or sign-in)
+- in: -
+- does: Lets Twitch see the viewer in a country where it offers 1440p
+- which: The viewer's own WireGuard configs (Proton VPN or any other), added in the hub
+- account: The viewer's VPN subscription
+- tech.api: WireGuard, through wireproxy as a local SOCKS proxy
+
+### P21: Firefox Add-ons store
+- kind: external (a third-party API or platform the software uses but does not build, such as payments, email, maps, AI or sign-in)
+- in: -
+- does: Signs and delivers Mor and its updates; the same signed file is attached to each GitHub release
+- which: addons.mozilla.org, listed as mor-twitch
+- account: The maintainer's AMO API keys (.amo-keys, never committed)
+- tech.api: AMO API v5 (signing through web-ext, listing texts through tools/amo_listing.py)
+
+## Links
+- L1: P1 [Viewer] -> P2 [Mor extension]: watches Twitch with it and switches its features in the hub
+- L2: P2 [Mor extension] -> P10 [Mor Helper]: native messaging: the stream's sound, unlock asks, log lines and report requests; back: songs to subtract, the unlock's list of qualities, status
+- L3: P2 [Mor extension] -> P17 [Twitch]: stream token asks and playlists for the ad-free copies, as Twitch's other players (logged in with the page's headers, three Android ones logged out)
+- L4: P10 [Mor Helper] -> P17 [Twitch]: the stream's list of qualities, asked through the VPN
+- L5: P10 [Mor Helper] -> P18 [Shazam]: 5 s clips of the stream's sound
+- L6: P10 [Mor Helper] -> P19 [YouTube Music and YouTube]: song searches and downloads
+- L7: P10 [Mor Helper] -> P20 [WireGuard VPN server]: the unlock's tunnel (wireproxy)
+- L8: P10 [Mor Helper] -> P15 [Mor data folder]: logs, reports, the song cache and unnamed clips
+- L9: P2 [Mor extension] -> P16 [Extension storage]: switches and settings
+- L10: P21 [Firefox Add-ons store] -> P2 [Mor extension]: signed versions and updates
+- L11: P3 [Hub] -> P4 [Background]: switches, retries and report requests; back: the Twitch tab's status
+- L12: P4 [Background] -> P5 [Ad blocker]: each usher and media playlist of a Twitch tab; back: the playlist the player gets
+- L13: P6 [Twitch page scripts] -> P4 [Background]: the stream's sound, the player's state and log lines; back: the label, cover, banner and restart orders
+- L14: P7 [Page token script] -> P4 [Background]: what the page's own token was asked as (log)
+- L15: P8 [Mini player hider] -> P4 [Background]: the markup of what was hidden (log)
+- L16: P6 [Twitch page scripts] -> P9 [Filter worklet]: the stream's sound and the lined-up song to subtract
+- L17: P11 [Host] -> P12 [Music filter]: the stream's sound and each tab's filter switch; back: songs and status
+- L18: P11 [Host] -> P13 [1440p unlock]: unlock asks; back: the list of qualities and the SOCKS port
+- L19: P11 [Host] -> P14 [Reports and logs]: log lines and report requests
+
+## Flows
+### F1: An ad break
+- S1 step by P5 [Ad blocker]: A few seconds after a stream starts playing, every other player's copy is asked for ahead (logged in first, then three Android copies logged out), so none is asked inside a break
+- S2 step by P5 [Ad blocker]: A playlist the player polls carries stitched ad pieces
+- S3 step by P8 [Mini player hider]: Twitch's small player above the chat is hidden and muted
+- S4 question by P5 [Ad blocker]: Is one of the copies free of the ad?
+  - "yes" -> S9
+  - "no" -> S5
+- S5 step by P5 [Ad blocker]: The ad is cut out and the player waits on what it has, with "Waiting for ad-free feed" on it; the copies are asked again every 4 s
+- S6 question by P5 [Ad blocker]: Does the player still have something to play?
+  - "yes" -> S4
+  - "no" -> S7
+- S7 step by P6 [Twitch page scripts]: The ad plays covered black, its sound off, with "Ad ends in m:ss" counted on the video's own time; the hub says the ad wasn't blocked and why
+- S8 end by P6 [Twitch page scripts]: At the break's end Twitch's player restarts so sound and picture are in step, and the cover goes
+- S9 step by P5 [Ad blocker]: The player gets the clean copy's pieces in place of the ad's, numbered on from its own
+- S10 end by P6 [Twitch page scripts]: At the break's end Twitch's player restarts so sound and picture are in step
+
+### F2: A song is taken out
+- S11 step by P6 [Twitch page scripts]: With the filter on for the channel, the stream's sound goes to the helper
+- S12 step by P12 [Music filter]: Every 20 s a 5 s clip is looked for among songs heard before, then sent to Shazam
+- S13 question by P12 [Music filter]: Is a song named?
+  - "no" -> S12
+  - "yes" -> S14
+- S14 step by P12 [Music filter]: Its clean copy is fetched (YouTube Music, then YouTube, top 3 each) or taken from the cache
+- S15 question by P12 [Music filter]: Does a copy line up with the stream?
+  - "yes" -> S16
+  - "no" -> S12
+- S16 end by P9 [Filter worklet]: The song is subtracted from the stream's sound, sample-exact, until it ends or loses step
+
+### F3: 1440p is unlocked
+- S17 step by P4 [Background]: On a stream's first playlist request in the tab, the helper is asked for Twitch's list of qualities through the VPN
+- S18 step by P13 [1440p unlock]: Twitch is asked with streamlink over wireproxy, with the viewer's login
+- S19 question by P4 [Background]: Does that list offer more qualities than Twitch's own?
+  - "yes" -> S20
+  - "no" -> S21
+- S20 end by P4 [Background]: That list goes into the player, and only this tab's video requests go through the SOCKS tunnel
+- S21 end by P4 [Background]: The player keeps Twitch's own list, direct
+
+<!-- ante-layout {"P1":[0,0],"P10":[920,0],"P11":[0,0],"P12":[460,0],"P13":[460,220],"P14":[0,220],"P15":[920,220],"P16":[460,220],"P17":[920,-220],"P18":[1380,0],"P19":[1380,220],"P2":[460,0],"P20":[1380,440],"P21":[0,220],"P3":[0,0],"P4":[460,0],"P5":[920,0],"P6":[460,220],"P7":[0,220],"P8":[920,220],"P9":[460,440]} -->
