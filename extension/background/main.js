@@ -26,6 +26,7 @@ const AD_LOG_AT_ONCE = 400;
 const AD_LOG_START_MS = 60000;
 const AD_LOG_HELPER = "2.0.1"; // the first helper that keeps them
 const RELOAD_WAIT_MS = 6000;
+const PAGE_SWITCH_WAIT_MS = 1000; // the ad blocker's switch, told to the page before it loads again
 const STREAM_PLAYING_MS = 6000; // a stream being played asks for a playlist every ~2 seconds
 const blockers = new Map(); // tabId -> the tab's ad blocker (background/adblock.js)
 const recentPlaylists = new Map(); // tabId -> its latest playlists as Twitch sent them and as served, for a report
@@ -900,8 +901,11 @@ async function switchAdblock(askedFor) {
     throw new Error(`Firefox couldn't save the setting (${error.message})`);
   }
   const own = hubTabId(askedFor);
-  // like a quality pick: the stream starts again, so its player gets its playlists one way from the start
-  const waited = tabs.has(own) && tabs.get(own).channel ? reloaded(own) : null;
+  // like a quality pick: the stream starts again, so its player gets its playlists one way from the start (the page's
+  // own token request, content/token-type.js, told first: it reads the switch at once when the page loads)
+  const reloading = tabs.has(own) && tabs.get(own).channel;
+  if (reloading) await tellPageSwitch(own, settings.adblock);
+  const waited = reloading ? reloaded(own) : null;
   if (!settings.adblock) switchedOff(own);
   await waited;
 }
@@ -955,6 +959,17 @@ function adsTab(askedFor, tabId = hubTabId(askedFor)) {
   const channelPage = tabs.has(tabId) && tabs.get(tabId).channel;
   const pick = [askedFor, tabId, ...(channelPage ? [] : blockers.keys())].find(watching);
   return pick != null ? pick : tabId;
+}
+
+// The ad blocker's switch, where content/token-type.js reads it in the tab's page (its localStorage; kept there by
+// content/token-type-relay.js too, which may be later than a reload). Waits PAGE_SWITCH_WAIT_MS at most.
+function tellPageSwitch(tabId, on) {
+  const code = on ? 'localStorage.removeItem("mor-adblock-off");' : 'localStorage.setItem("mor-adblock-off", "1");';
+  let timer;
+  return Promise.race([
+    Promise.resolve().then(() => browser.tabs.executeScript(tabId, { code })).catch(() => { /* not a page it can reach */ }),
+    new Promise((resolve) => { timer = setTimeout(resolve, PAGE_SWITCH_WAIT_MS); }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 // Starts a tab's page again, and waits until it has loaded (or RELOAD_WAIT_MS, whichever is first): what asked for it

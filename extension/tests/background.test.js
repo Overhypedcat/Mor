@@ -1073,3 +1073,20 @@ test("the ad blocker's token asks carry the headers of the page's own asks to Tw
     assert.strictEqual(headers.Authorization, undefined);
   }
 });
+
+test("the ad blocker's switch is written into the page before it loads again, for its own token request", async () => {
+  const { m } = await watching();
+  const told = [];
+  m.browser.tabs.executeScript = async (tabId, { code }) => { told.push([tabId, code, m.reloaded.length]); };
+  await m.ask({ type: "toggle-adblock", tabId: 1 });
+  same(told, [[1, 'localStorage.setItem("mor-adblock-off", "1");', 0]]);
+  await m.ask({ type: "toggle-adblock", tabId: 1 });
+  same(told[1], [1, 'localStorage.removeItem("mor-adblock-off");', 1]);
+});
+
+test("a page the switch can't be written into still loads again", async () => {
+  const { m } = await watching();
+  m.browser.tabs.executeScript = () => new Promise(() => { /* never answers */ });
+  await m.ask({ type: "toggle-adblock", tabId: 1 });
+  same(m.reloaded, [1]);
+});

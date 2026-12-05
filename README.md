@@ -90,7 +90,8 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
 
 ### The ad blocker
 
-1. Twitch's player downloads a list of the stream's qualities, then one quality's playlist every two seconds, which
+1. The page asks Twitch for its stream as Twitch's popout player rather than its main player (a page script changes
+   that one word in the page's own access token request), which Twitch gives fewer ads. Twitch's player downloads a list of the stream's qualities, then one quality's playlist every two seconds, which
    names the next pieces of video. Twitch puts its ads into that playlist as pieces of video, marked as ads. The
    extension reads each of these answers before the player gets it (Firefox's `webRequest.filterResponseData`).
 2. A playlist without ads goes to the player as Twitch sent it.
@@ -146,8 +147,9 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
 
 - `extension/`: the Firefox extension (JavaScript, Manifest V2). `lib/hls.js` reads and rewrites Twitch's playlists
   and `background/adblock.js` is the ad blocker built on it; `audio/filter-worklet.js` removes the song in the tab;
-  `content/` runs in the Twitch page (the sound's path, the texts on the player, and `media-watch.js`, which notes
-  what the player does with the stream for the log); `background/main.js` connects the
+  `content/` runs in the Twitch page (the sound's path, the texts on the player, `token-type.js` (in the page's own world, with `token-type-relay.js`), which asks the
+  page's stream as the popout player, and `media-watch.js`, which notes what the player does with the stream for the
+  log); `background/main.js` connects the
   tabs, the hub and the helper, puts the ad blocker in the way of each tab's playlists and does the 1440p unlock;
   `hub/` is the toolbar popup.
 - `helper/`: the helper (Python). `mor_helper/musicfilter/` recognizes, fetches and lines up the songs (Shazam through
