@@ -1,0 +1,5 @@
+/* Twitch's small "picture-by-picture" player above the chat during an ad break, and what it leaves there, while the
+   ad blocker is on (content/mini-player.js). Never anything inside or holding the main player, the chat or the page. */
+html[data-mor-adblock] :is(.picture-by-picture-player, .pbyp-player-instance, [class*="picture-by-picture"], [class*="pbyp"], [data-a-target*="pbyp"], [data-a-target*="picture-by-picture"], [data-a-player-type="picture-by-picture"]):not([data-a-player-type^="site"], [data-a-player-type^="site"] *):not(:has([data-a-player-type^="site"], .chat-shell, .stream-chat, [data-a-target="chat-scroller"], main, nav)) {
+  display: none !important;
+}

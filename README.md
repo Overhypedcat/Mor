@@ -34,7 +34,8 @@ FrankerFaceZ.
   player is covered black with the time left in the middle ("Ad ends in 0:32"), and the ad's sound is off. Both
   are undone by themselves when the ad is over, and Twitch's player starts again once so its sound is in step;
   a sound you had muted yourself stays muted.
-- Twitch's banner and display ads on the page are refused.
+- Twitch's banner and display ads on the page are refused, and the small player Twitch opens above the chat during a
+  break (the stream moved there while the ad takes the big player) is hidden, with what it leaves above the chat.
 
 ### Music remover: take the songs out of a Twitch stream's sound
 
@@ -149,7 +150,8 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
 
 - `extension/`: the Firefox extension (JavaScript, Manifest V2). `lib/hls.js` reads and rewrites Twitch's playlists
   and `background/adblock.js` is the ad blocker built on it; `audio/filter-worklet.js` removes the song in the tab;
-  `content/` runs in the Twitch page (the sound's path, the texts on the player, `token-type.js` (in the page's own world, with `token-type-relay.js`), which asks the
+  `content/` runs in the Twitch page (the sound's path, the texts on the player, `mini-player.js` and `.css`, which hide Twitch's small player above the chat during a break,
+  `token-type.js` (in the page's own world, with `token-type-relay.js`), which asks the
   page's stream as the popout player, and `media-watch.js`, which notes what the player does with the stream for the
   log); `background/main.js` connects the
   tabs, the hub and the helper, puts the ad blocker in the way of each tab's playlists and does the 1440p unlock;
