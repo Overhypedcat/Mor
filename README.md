@@ -99,7 +99,9 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    apps first, then the site's player, the pop-out player, the mobile site, the embedded player and the small 360p players) a few
    seconds after a stream starts playing, so these copies are ready before a break: a copy asked for during a break
    comes with a break of its own. The asks carry what the page's own asks to Twitch carry (its client version, session and, when
-   you're logged in, your login), as Twitch hands fewer ads to those. When ad pieces show up, the extension takes the
+   you're logged in, your login), as Twitch hands fewer ads to those; last come three Android copies asked logged out,
+   as a device of their own, which Twitch can leave without an ad at the start of a stream when every logged-in copy
+   has one. When ad pieces show up, the extension takes the
    first copy in that order whose playlist has no ad.
 4. The player gets that playlist's pieces in place of the ad's, numbered on from the ones it already has, so it
    plays on without a restart. Pieces of a moment it has already played are left out.

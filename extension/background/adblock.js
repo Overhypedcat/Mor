@@ -19,8 +19,10 @@ const MorAdblock = (() => {
   // Android app. Purple AdBlock's measurements (docs/findings/2026-11-27-logged-in-backups.md, Firefox 161): at
   // prerolls, and joining a running break, the web types all had the ad, while site@android (full quality, with the
   // viewer's login) and picture-by-picture@android and autoplay (360p, without it) had none.
+  // (~anon: asked logged out, as a new device: at a pre-roll every logged-in ask has the ad as well, while Purple
+  // AdBlock measured logged-out Android asks clean there)
   const PLAYER_TYPES = ["site@android", "site@ios", "site", "popout", "mobile_web", "embed", "picture-by-picture@android",
-    "picture-by-picture@ios", "autoplay"];
+    "picture-by-picture@ios", "autoplay", "site@android~anon", "picture-by-picture@android~anon", "autoplay~anon"];
   const FAILED_TYPE_RETRY_MS = 15000;
   const EMPTY_SEARCH_COOLDOWN_MS = 4000; // (user's choice, 2026-12-04: Twitch Morphed waits 10 s)
   // Twitch's player is started again once per break that an ad-free copy played in, and at most RESTARTS_KEPT times
@@ -100,12 +102,15 @@ const MorAdblock = (() => {
 
   // the access token of a player type, asked for as the page asks for its own (its headers: tokenHeaders)
 
-  // "site@android" -> {playerType: "site", platform: "android"}; autoplay is always asked as Android (360p).
+  // "site@android" -> {playerType: "site", platform: "android", anon: false}; autoplay is always asked as Android
+  // (360p); "~anon" at the end: asked logged out.
   function typeParts(type) {
-    const at = type.indexOf("@");
-    const playerType = at < 0 ? type : type.slice(0, at);
-    const platform = at < 0 ? (playerType === "autoplay" ? "android" : "web") : type.slice(at + 1);
-    return { playerType, platform };
+    const anon = type.endsWith("~anon");
+    const name = anon ? type.slice(0, -"~anon".length) : type;
+    const at = name.indexOf("@");
+    const playerType = at < 0 ? name : name.slice(0, at);
+    const platform = at < 0 ? (playerType === "autoplay" ? "android" : "web") : name.slice(at + 1);
+    return { playerType, platform, anon };
   }
 
   function tokenRequestBody(channel, type) {
@@ -402,6 +407,7 @@ const MorAdblock = (() => {
       this.log = log;
       this.changed = changed;
       this.deviceId = deviceId;
+      this.anonDeviceId = newDeviceId(); // (for the asks made logged out: not the page's device)
       this.sessionsByVariant = new Map();
       this.previewVariants = new Set(); // qualities of previews, oldest first
       this.activity = null;
@@ -1222,9 +1228,9 @@ const MorAdblock = (() => {
       if (session.breakGeneration !== generation) return null;
       // Every type failing (rather than having ads) points at a changed token or usher API, or at the network.
       // (said without the player type it was asked as, which only the log has a use for)
-      if (!best && failed === asked) this.report("backups", lastError && lastError.replace(/^[a-z_]+: /, ""));
+      if (!best && failed === asked) this.report("backups", lastError && lastError.replace(/^[^:]+: /, ""));
       if (!best) {
-        session.searchOutcome = failed === asked ? `asking Twitch's other players failed: ${(lastError || "").replace(/^[a-z_]+: /, "")}`
+        session.searchOutcome = failed === asked ? `asking Twitch's other players failed: ${(lastError || "").replace(/^[^:]+: /, "")}`
           : timedOut ? "Twitch's other players didn't answer in time" : "Twitch's other players had the ad as well";
       }
       if (best) {
@@ -1309,7 +1315,8 @@ const MorAdblock = (() => {
     }
 
     async fetchToken(channel, playerType, signal) {
-      const headers = this.tokenHeaders();
+      // (logged out: none of the page's own details, and a device of its own)
+      const headers = typeParts(playerType).anon ? tokenHeaders({}, this.anonDeviceId) : this.tokenHeaders();
       const response = await this.http.post(GQL_URL, headers, tokenRequestBody(channel, playerType), signal);
       // (what Twitch made of the ask: whether a copy could be free of ads is read from here)
       const sent = Object.keys(headers).filter((name) => name !== "Client-ID" && name !== "Content-Type").join(", ");
@@ -1344,6 +1351,15 @@ const MorAdblock = (() => {
       signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
       promise.then(resolve, reject);
     });
+  }
+
+  // A device id as Twitch's web player makes one: 32 letters and digits.
+  function newDeviceId() {
+    const letters = "abcdefghijklmnopqrstuvwxyz0123456789";
+    const bytes = new Uint8Array(32);
+    if (typeof crypto !== "undefined" && crypto.getRandomValues) crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return Array.from(bytes, (b) => letters[b % letters.length]).join("");
   }
 
   function tokenHeaders(page, deviceId) {

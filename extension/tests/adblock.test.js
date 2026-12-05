@@ -74,6 +74,8 @@ class FakeHttp {
   }
 
   post(url, headers, body, signal) {
+    // (an ask made logged out, as another device, is told apart in its platform: "anon-android")
+    if (headers && headers["X-Device-Id"] !== "device") body = body.replace('"platform":"', '"platform":"anon-');
     this.requests.push("POST " + body);
     return this.find(this.postResponses, body, signal);
   }
@@ -101,8 +103,8 @@ class FakeHttp {
 // A backup type's name in addresses ("site@android" -> "site-android"), and what its token ask's body says.
 const slug = (type) => type.replace("@", "-");
 function asked(type) {
-  const { playerType, platform } = MorAdblock.typeParts(type);
-  return '"playerType":"' + playerType + '","platform":"' + platform + '"';
+  const { playerType, platform, anon } = MorAdblock.typeParts(type);
+  return '"playerType":"' + playerType + '","platform":"' + (anon ? "anon-" : "") + platform + '"';
 }
 
 function tokenResponse(playerType) {
@@ -562,7 +564,7 @@ test("slow failing refreshes still count, and the dead ad-free stream is left", 
 
 test("a player type that failed is skipped for a while", async () => {
   const c = await watching();
-  const site = (request) => request.includes('"playerType":"site"');
+  const site = (request) => request.includes('"playerType":"site"') && !request.includes("anon-"); // (asked logged in)
   c.http.postResponses.set('"playerType":"site"', '{"errors":[{"message":"server error"}]}');
   c.backupHasAds("popout", false);
   await c.poll(NATIVE_1080, media("n", 100, "llll", false));
@@ -1065,7 +1067,9 @@ test("every player type failing is reported", async () => {
 
   assert.deepStrictEqual(c.problems(), ["backups"]);
   assert.ok(c.status().problem.startsWith(PROBLEMS.backups.join(" | ") + ": "));
-  assert.ok(c.status().problem.endsWith("no access token"));
+  assert.ok(c.status().problem.endsWith(": no access token"), c.status().problem);
+  assert.ok(!/@|~|site|autoplay|picture-by-picture/.test(c.status().problem.split(": ").slice(1).join(": ")),
+    "no player type's own name in the hub: " + c.status().problem);
 });
 
 test("an ad that plays because the other players have it too is explained in the hub", async () => {
@@ -1433,10 +1437,32 @@ test("the token goes out with the client id and the device id, without a login",
   assert.ok(sent.length > 0);
   for (const { url, headers } of sent) {
     assert.strictEqual(url, "https://gql.twitch.tv/gql");
-    assert.strictEqual(headers["X-Device-Id"], "device");
     assert.ok(headers["Client-ID"].length > 0);
     assert.ok(!Object.keys(headers).some((name) => name.toLowerCase() === "authorization"));
   }
+  assert.ok(sent.some(({ headers }) => headers["X-Device-Id"] === "device"));
+});
+
+test("the logged-out copies go out without the page's login or details, as a device of their own", async () => {
+  const c = await watching();
+  c.blocker.pageHeaders = () => ({ authorization: "OAuth secret", "client-integrity": "integrity", "client-session-id": "session",
+    "x-device-id": "device" });
+  const sent = [];
+  const post = c.http.post.bind(c.http);
+  c.http.post = (url, headers, body, signal) => {
+    sent.push({ headers, body });
+    return post(url, headers, body, signal);
+  };
+  await c.blocker.fetchToken("somechannel", "autoplay~anon");
+  await c.blocker.fetchToken("somechannel", "autoplay");
+  const [anon, page] = sent.map((s) => s.headers);
+  assert.deepStrictEqual(Object.keys(anon).sort(), ["Client-ID", "Content-Type", "X-Device-Id"]);
+  assert.match(anon["X-Device-Id"], /^[a-z0-9]{32}$/);
+  assert.notStrictEqual(anon["X-Device-Id"], "device");
+  assert.strictEqual(page.Authorization, "OAuth secret");
+  assert.strictEqual(sent[0].body, sent[1].body, "the same ask, only who asks differs");
+  assert.ok(MorAdblock.PLAYER_TYPES.indexOf("autoplay~anon") > MorAdblock.PLAYER_TYPES.indexOf("autoplay"),
+    "logged out comes after every logged-in ask");
 });
 
 test("the usher address gets the other token and keeps its other parameters", () => {
@@ -1824,7 +1850,9 @@ test("the blocker's token asks carry the headers the page sends at the time", as
   await c.poll(NATIVE_1080, media("n", 100, "llll", false));
   await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
   assert.ok(seen.length > 0);
-  assert.ok(seen.every((h) => h["Client-Version"] === "v9" && h["X-Device-Id"] === "pagedevice"));
+  const asPage = seen.filter((h) => h["X-Device-Id"] !== c.blocker.anonDeviceId);
+  assert.ok(asPage.length > 0);
+  assert.ok(asPage.every((h) => h["Client-Version"] === "v9" && h["X-Device-Id"] === "pagedevice")); // (the logged-out ones: their own)
 });
 
 test("the Android copy at full quality is preferred when it is clean", async () => {

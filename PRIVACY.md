@@ -14,7 +14,8 @@ telemetry. Its developer receives nothing from you.
   its audio. Google's privacy policy applies to these searches and downloads.
 - **Twitch:** a few seconds after a stream starts playing, the ad blocker asks Twitch for that channel's stream the way Twitch's other
   players do. These requests carry the channel's name and what the Twitch page's own requests to Twitch carry (its
-  device id, client version and session and, when you're logged in, your Twitch login), sent to Twitch only. For the 1440p unlock, Mor asks Twitch for the stream you're watching through the VPN server you added,
+  device id, client version and session and, when you're logged in, your Twitch login; a few are asked without any of
+  these, with a random device id of their own), sent to Twitch only. For the 1440p unlock, Mor asks Twitch for the stream you're watching through the VPN server you added,
   sending your Twitch login (the same one Firefox already sends Twitch) to Twitch only. Twitch's privacy policy applies.
 - **Your VPN provider:** while a stream plays through the 1440p unlock, that tab's Twitch video goes through the VPN
   server you added. Your VPN provider's privacy policy applies.
