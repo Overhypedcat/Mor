@@ -42,6 +42,7 @@
   // the covered ad as last told, and where the player stood then: {told (the message's), cover (as counted on),
   // video, start (its currentTime), lead, left}
   let covering = null;
+  let shielded = null; // the covered player's container, whose clicks are kept from the page (AdBanner.passes)
   const COVER_MARGIN_MS = 2000; // the cover stays this long past the end it counts to (the newest segment isn't
   // buffered yet when the time is counted)
   const COVER_STALE_MS = 15000; // a cover with no end given, not told again for this long, is dropped
@@ -396,8 +397,23 @@
     }
     if (time == null && covering && (!told || covering.video !== v)) covering = null;
     banner.cover(container, time);
+    shielded = time != null ? container : null;
     silence(time != null ? v : null);
     banner.show(container, time != null ? null : text, container ? headerReach(container) : 0);
+  }
+
+  // While the cover is on, a click on the player goes no further than here (the window, before the page's own
+  // handlers), unless it is on Twitch's control bar or a menu it opened: the ad can't be clicked through, nor the
+  // stream paused from the black.
+  for (const type of AdBanner.COVER_STOPS) {
+    window.addEventListener(type, (event) => {
+      const target = event.target;
+      if (!shielded || !shielded.isConnected || !target || typeof target.nodeType !== "number"
+        || !shielded.contains(target)) return;
+      if (AdBanner.passes(target)) return;
+      event.stopImmediatePropagation();
+      if (event.cancelable && type !== "contextmenu") event.preventDefault();
+    }, true);
   }
 
   // How far the player's picture is behind the newest video it has (ms): the ad's end reaches the screen this much

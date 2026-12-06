@@ -608,8 +608,24 @@ test("the player's label shows from the first poll the picture waits on, and goe
   c.backupHasAds("site@android", false);
   c.now += 5000; // (past the wait between searches)
   await c.poll(NATIVE_1080, media("n", 104, "llaa", true));
-  assert.strictEqual(c.status().onPlayer, false);
+  assert.strictEqual(c.status().onPlayer, true, "a copy plays: the player says it blocks the ad");
   assert.match(c.status().banner, /^Blocking ads \(/);
+});
+
+test("the player says it blocks ads while a copy plays in the ad's place, and stops with the break", async () => {
+  const c = await watching();
+  c.backupHasAds("site@android", false);
+  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
+  assert.strictEqual(c.status().onPlayer, false, "no label before a break");
+  const changes = c.changes;
+  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
+  assert.strictEqual(c.status().onPlayer, true);
+  assert.match(c.status().banner, /^Blocking ads \(/);
+  assert.strictEqual(c.status().bannerUntil, c.now + 5000, "paused, the label goes 5 s after the last poll");
+  assert.ok(c.changes > changes, "the tab is told at once");
+  c.now += 2000;
+  await c.poll(NATIVE_1080, media("n", 104, "llll", false)); // the break over
+  assert.strictEqual(c.status().onPlayer, false);
 });
 
 test("the player's label goes as soon as the stream plays on, before the break is counted over", async () => {
@@ -1253,13 +1269,13 @@ test("the banner ends a while after the last poll that had an ad in it", async (
   assert.deepStrictEqual([c.status().banner, c.status().bannerUntil], [null, 0]);
 
   await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.deepStrictEqual([c.status().banner, c.status().bannerUntil], ["Blocking ads (1080p)", c.now + BANNER_MS]);
+  assert.deepStrictEqual([c.status().banner, c.status().bannerUntil], ["Blocking ads (1080p)", c.now + 5000]); // (on the player: 5 s past the last poll)
 
   // every poll of the break moves its end on
   c.now += 2000;
   const told = c.changes;
   await c.poll(NATIVE_1080, media("n", 103, "laaa", true));
-  assert.deepStrictEqual([c.status().banner, c.status().bannerUntil], ["Blocking ads (1080p)", c.now + BANNER_MS]);
+  assert.deepStrictEqual([c.status().banner, c.status().bannerUntil], ["Blocking ads (1080p)", c.now + 5000]); // (on the player: 5 s past the last poll)
   assert.ok(c.changes > told, "the banner's new end is told");
 
   // the stream is left during the break: no poll any more

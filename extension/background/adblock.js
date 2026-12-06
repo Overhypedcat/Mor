@@ -412,8 +412,8 @@ const MorAdblock = (() => {
       this.previewVariants = new Set(); // qualities of previews, oldest first
       this.activity = null;
       this.banner = null; // {text, until}
-      this.held = false; // the stream on screen's last poll held the ad back: its picture waits
-      this.heldAt = 0;
+      this.labelled = false; // the stream on screen's last poll blocked its ad (a copy served, or the ad held back)
+      this.labelledAt = 0;
       // an ad playing on screen: {channel, end, newest, lastAd, at} (stream times of its end, the newest segment and
       // the end of the last ad segment the player was given; at: when)
       this.cover = null;
@@ -447,12 +447,12 @@ const MorAdblock = (() => {
         this.activity = BREAK_LEFT;
       }
       const showing = this.banner !== null;
-      // (the player shows it only while its picture waits for an ad-free copy, from the first poll held to the
-      // first one not held: the user's choice, 2026-12-04; the hub says every state)
-      // (and on the player for only a little while after the last poll held: paused, the label doesn't linger)
-      const onPlayer = showing && this.held;
+      // (the player shows it while its ad is blocked, "Blocking ads" or "Waiting for ad-free feed", from the first
+      // poll blocked to the first one not: the user's choice, 2026-12-06; the hub says every state)
+      // (and on the player for only a little while after the last poll blocked: paused, the label doesn't linger)
+      const onPlayer = showing && this.labelled;
       return { activity: this.activity, problem, banner: showing ? this.banner.text : null,
-        bannerUntil: showing ? (onPlayer ? Math.min(this.banner.until, this.heldAt + HELD_LABEL_MS) : this.banner.until) : 0,
+        bannerUntil: showing ? (onPlayer ? Math.min(this.banner.until, this.labelledAt + HELD_LABEL_MS) : this.banner.until) : 0,
         onPlayer, cover: this.coverStatus(), breaks: this.breaks };
     }
 
@@ -773,10 +773,10 @@ const MorAdblock = (() => {
           searchNote = ` (searched ${this.clock() - searchStart}ms)`;
         }
       }
-      const wasHeld = this.held;
-      if (!session.quiet) this.held = false;
+      const wasLabelled = this.labelled;
+      if (!session.quiet) this.labelled = false;
       const output = this.handleMediaPlaylist(session, url, body, playlist, backup, searchNote, waiting, why);
-      if (this.held !== wasHeld) this.changed(); // (the player's label comes and goes with this very poll)
+      if (this.labelled !== wasLabelled) this.changed(); // (the player's label comes and goes with this very poll)
       if (this.detailed()) this.log(`Served ${session.channel}: ${servedSummary(H.parseMedia(output, url))}`);
       return output;
     }
@@ -815,6 +815,10 @@ const MorAdblock = (() => {
         quality.cleanPolls = 0;
         if (backup) {
           const label = qualityLabel(backup.resolution);
+          if (loud) {
+            this.labelled = true;
+            this.labelledAt = now;
+          }
           if (loud) this.blocking(label, session);
           if (loud) this.endCoverAtGiven();
           this.say(session, `Serving ${backup.playerType} ${backup.resolution} instead`, `${searchNote} on ${session.channel}`);
@@ -828,8 +832,8 @@ const MorAdblock = (() => {
         if (!quality.adPlayed && stitcher.canHoldBack(playlist)) {
           // (the picture stands still meanwhile: said, so it isn't taken for a hang)
           if (loud) {
-            this.held = true;
-            this.heldAt = now;
+            this.labelled = true;
+            this.labelledAt = now;
             this.endCoverAtGiven();
           }
           if (loud) this.blocking(qualityLabel(null), session, CUT_WAITING);

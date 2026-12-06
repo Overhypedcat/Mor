@@ -1,6 +1,8 @@
-// Twitch's small "picture-by-picture" player above the chat, which Twitch opens during an ad break (the ad in the big
-// player, the stream in the small one): with the ad blocker on, the big player plays the stream, so the small one
-// would only show the ad. content/mini-player.css hides it, and whatever of it Twitch leaves above the chat, while
+// What Twitch puts above the chat around an ad: its small "picture-by-picture" player, which it opens during an ad
+// break (the ad in the big player, the stream in the small one; with the ad blocker on the big player plays the
+// stream, so the small one would only show the ad), and its own video ad there (OUTSTREAM_MIRROR_PBYP_VIDEO in
+// Twitch's code, now and then: an outside advertiser's clip with its footer, in a box with no class of its own, told
+// by its height's transition, "max-height 0.5s ease-out 0.5s"). content/mini-player.css hides them, while
 // the page's root carries data-mor-adblock (set here from the ad blocker's switch); a video in it is muted, as a
 // hidden one still sounds. What was hidden goes into the ad blocker's log once, its outermost part's markup named, so
 // a part Twitch adds later can be found from a report.
@@ -10,7 +12,8 @@ const MorMiniPlayer = (() => {
   const ATTRIBUTE = "data-mor-adblock";
   // (the same parts mini-player.css hides)
   const SELECTOR = '.picture-by-picture-player, .pbyp-player-instance, [class*="picture-by-picture"], [class*="pbyp"], '
-    + '[data-a-target*="pbyp"], [data-a-target*="picture-by-picture"], [data-a-player-type="picture-by-picture"]';
+    + '[data-a-target*="pbyp"], [data-a-target*="picture-by-picture"], [data-a-player-type="picture-by-picture"], '
+    + '.chat-shell [style*="max-height 0.5s ease-out 0.5s"], .channel-root__right-column [style*="max-height 0.5s ease-out 0.5s"]';
   // (never hidden: the main player or anything in it, or anything holding it, the chat or the page; as mini-player.css)
   const KEEP = '[data-a-player-type^="site"], [data-a-player-type^="site"] *';
   const KEEP_INSIDE = '[data-a-player-type^="site"], .chat-shell, .stream-chat, [data-a-target="chat-scroller"], main, nav';
@@ -101,11 +104,12 @@ const MorMiniPlayer = (() => {
       if (!hidden(element)) continue;
       for (const video of element.querySelectorAll("video")) silence(video);
       if (element.tagName === "VIDEO") silence(element);
-      if (told.has(element) || hiddenPart(element) !== element) continue;
+      // (logged once it holds something: the ad box above the chat is there, empty and closed, on every channel)
+      if (told.has(element) || hiddenPart(element) !== element || !element.firstElementChild) continue;
       told.add(element);
       try {
         browser.runtime.sendMessage({ type: "media-note",
-          text: `Hid Twitch's picture-by-picture player: ${described(element)}`.slice(0, 600) }).catch(() => {});
+          text: `Hid Twitch's player above the chat: ${described(element)}`.slice(0, 600) }).catch(() => {});
       } catch (error) { /* the extension is reloading */ }
     }
   }, LOOK_MS);

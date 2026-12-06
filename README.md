@@ -24,18 +24,21 @@ FrankerFaceZ.
   ad-free copy, and goes back to the normal one when the break is over. The player isn't reloaded during the break,
   so the stream doesn't stop or go black. When the break is over, Twitch's player (not the page) starts again once,
   a moment of loading, so the stream's sound stays in step with its picture after the switch back.
-- Mor's hub says what the ad blocker is doing: "Blocking ads (720p)", with the quality the ad-free copy plays in.
-  That quality can be lower than the one you chose until the break ends.
+- A small label at the top left of the player says "Blocking ads (720p)" while the ad-free copy plays in the ad's
+  place, with the quality it plays in, and Mor's hub says the same. That quality can be lower than the one you chose
+  until the break ends.
 - When no copy Twitch gives is free of the ad for a moment, the ad is cut out and the picture waits on its last
   frame while Mor looks again every few seconds; it plays on as soon as a copy turns up or the break ends. A small
   label at the top left of the player says "Waiting for ad-free feed" meanwhile, so the still picture isn't taken for a
   hang, and Mor's hub says why ("No ad-free copy").
 - When there is nothing to wait on either (an ad at the very start of a stream) and no copy is free of it, the
-  player is covered black with the time left in the middle ("Ad ends in 0:32"), and the ad's sound is off. Both
+  player is covered black with the time left in the middle ("Ad ends in 0:32"), and the ad's sound is off; a click
+  on the black goes no further, so the ad can't be clicked through, while Twitch's controls keep working. Both
   are undone by themselves when the ad is over, and Twitch's player starts again once so its sound is in step;
   a sound you had muted yourself stays muted.
-- Twitch's banner and display ads on the page are refused, and the small player Twitch opens above the chat during a
-  break (the stream moved there while the ad takes the big player) is hidden, with what it leaves above the chat.
+- Twitch's banner and display ads on the page are refused. Above the chat, the small player Twitch opens during a
+  break (the stream moved there while the ad takes the big player) and the video ads Twitch sometimes plays there are
+  hidden, and their sound is off.
 
 ### Music remover: take the songs out of a Twitch stream's sound
 
@@ -150,7 +153,7 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
 
 - `extension/`: the Firefox extension (JavaScript, Manifest V2). `lib/hls.js` reads and rewrites Twitch's playlists
   and `background/adblock.js` is the ad blocker built on it; `audio/filter-worklet.js` removes the song in the tab;
-  `content/` runs in the Twitch page (the sound's path, the texts on the player, `mini-player.js` and `.css`, which hide Twitch's small player above the chat during a break,
+  `content/` runs in the Twitch page (the sound's path, the texts on the player, `mini-player.js` and `.css`, which hide Twitch's small player and video ads above the chat,
   `token-type.js` (in the page's own world, with `token-type-relay.js`), which asks the
   page's stream as the popout player, and `media-watch.js`, which notes what the player does with the stream for the
   log); `background/main.js` connects the

@@ -118,6 +118,9 @@ function load() {
     btoa: (s) => Buffer.from(s, "binary").toString("base64"),
   };
   sandbox.window = sandbox;
+  // (the window's own listeners: the clicks kept from the page under a covered ad)
+  const windowListeners = {};
+  sandbox.addEventListener = (kind, fn, capture) => { (windowListeners[kind] = windowListeners[kind] || []).push({ fn, capture }); };
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../lib/shared.js"), "utf8"), sandbox);
   // the player's row needs a real page; here it's a stand-in that draws nothing
@@ -128,7 +131,8 @@ function load() {
   vm.runInContext("var AdBanner = { textAt: RealAdBanner.textAt, coverLeft: RealAdBanner.coverLeft, coverText: RealAdBanner.coverText, "
     + "Banner: class { constructor() { banners.push(this); this.time = null; } "
     + "show(container, text, below) { this.container = container; this.text = text; this.below = below; } "
-    + "cover(container, time) { this.coverOn = container; this.time = time; } } };", sandbox);
+    + "cover(container, time) { this.coverOn = container; this.time = time; } }, "
+    + "passes: RealAdBanner.passes, COVER_STOPS: RealAdBanner.COVER_STOPS };", sandbox);
   // starting Twitch's player again (content/player-restart.js, tested on its own): what it was asked
   vm.runInContext("var restarted = []; var MorPlayerRestart = { restart: (video, page) => { restarted.push(video); "
     + "return video ? { ok: true, how: 'setSrc' } : { ok: false, why: 'no stream is playing on the page' }; } };", sandbox);
@@ -136,7 +140,7 @@ function load() {
   const video = (id, size = 1000) => {
     // Twitch's player around it, its controls, their right group; header: Twitch's own header over the player;
     // notice: its "Includes Paid Promotion" notice
-    const within = { header: null, notice: null,
+    const within = { header: null, notice: null, isConnected: true, contains: (node) => !!node && node.inside === id,
       querySelector: (selector) => (selector === ".top-bar" ? within.header : selector === ".disclosure-card" ? within.notice : within),
       getAttribute: () => (id === "preview" ? "frontpage" : "site"), getBoundingClientRect: () => ({ top: 10 }) };
     return { id, paused: false, readyState: 4, muted: false, currentTime: 100,
@@ -145,6 +149,14 @@ function load() {
   };
   return {
     sandbox, sent, videos, sources, nodes, context, contexts, frames, page, video, sound, clock, banners, intervals,
+    // a click as the window sees it first: whether the page would get it
+    clickOn: (target, type = "click") => {
+      let stopped = false;
+      const event = { type, target, cancelable: true, stopImmediatePropagation: () => { stopped = true; },
+        preventDefault: () => {} };
+      for (const { fn, capture } of windowListeners[type] || []) if (capture) fn(event);
+      return !stopped;
+    },
     row: () => { intervals[1](); return rows[0]; }, // the player's row, as last drawn
     starts: () => sent.filter((m) => m.type === "filter-start").length,
     settle,
@@ -405,6 +417,30 @@ test("an ad no copy could replace is covered black with its time left, its sound
   t.intervals[2]();
   assert.strictEqual(t.banners[0].time, null);
   assert.strictEqual(stream.muted, false);
+});
+
+test("while an ad is covered, clicks on the player reach only Twitch's control bar; after, all of them again", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  // (elements of the page: on the player or not, in its control bar or not)
+  const element = (inside, controls = false) => ({ nodeType: 1, inside,
+    closest: (selector) => (controls && selector.includes("player-controls") ? {} : null) });
+  const picture = element("stream");
+  const pause = element("stream", true);
+  const chat = element(null);
+  assert.ok(t.clickOn(picture), "no cover: the page gets the click");
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  for (const type of ["click", "dblclick", "mousedown", "pointerdown", "mouseup", "pointerup", "auxclick"]) {
+    assert.ok(!t.clickOn(picture, type), `the ad and Twitch's click layer get no ${type}`);
+  }
+  assert.ok(t.clickOn(pause), "the control bar still works");
+  assert.ok(t.clickOn(chat), "nothing off the player is touched");
+  assert.ok(t.clickOn({ inside: "stream" }), "not an element (the window, a text node's stand-in)");
+  stream.currentTime = 131.5; // the ad over: the cover comes off
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null);
+  assert.ok(t.clickOn(picture), "the player takes clicks again");
 });
 
 test("the viewer's own mute stays after a covered ad, and an unmute during it is the viewer's", async () => {

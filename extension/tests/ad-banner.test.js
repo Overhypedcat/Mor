@@ -5,7 +5,8 @@ const assert = require("node:assert");
 
 function fake(tag) {
   const classes = new Set();
-  const element = { tag, parentElement: null, children: [], attributes: {}, textContent: "", appends: 0,
+  const element = { tag, parentElement: null, children: [], attributes: {}, textContent: "", appends: 0, listeners: {},
+    addEventListener(type, listener) { (element.listeners[type] = element.listeners[type] || []).push(listener); },
     classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name), contains: (name) => classes.has(name) },
     style: { set: {}, setProperty(name, value, priority) { this.set[name] = `${value} !${priority}`; } },
     attachShadow: () => fake("#shadow"),
@@ -27,7 +28,7 @@ function fake(tag) {
   return element;
 }
 global.document = { createElement: fake };
-const { Banner, textAt, coverLeft, coverText } = require("../content/ad-banner.js");
+const { Banner, textAt, coverLeft, coverText, COVER_STOPS } = require("../content/ad-banner.js");
 
 test("the banner's words last until their end, then nothing", () => {
   assert.strictEqual(textAt(null, 100), null);
@@ -105,4 +106,20 @@ test("the cover blacks out the player with the time, hides the label, and comes 
   banner.show(player, null);
   assert.ok(!banner.coverBox.classList.contains("on"));
   assert.deepStrictEqual(player.children, [], "nothing left over the player");
+});
+
+test("while the cover is on, only Twitch's control bar and its menus take clicks on the player", () => {
+  const { passes } = require("../content/ad-banner.js");
+  // (an element whose closest() answers from the selectors it is inside)
+  const at = (...inside) => ({ closest: (selector) => (inside.some((part) => selector.includes(part)) ? {} : null) });
+  assert.ok(passes(at('[data-a-target="player-controls"]')), "the control bar: pause, sound, fullscreen");
+  assert.ok(passes(at('[data-a-target^="player-settings"]')), "the settings menu");
+  assert.ok(passes(at('[role="menu"]')));
+  assert.ok(!passes(at()), "Twitch's click layer, the ad, the picture");
+  assert.ok(!passes(null));
+  for (const type of ["click", "dblclick", "mousedown", "mouseup", "pointerdown", "pointerup", "auxclick"]) {
+    assert.ok(COVER_STOPS.includes(type), type);
+  }
+  const banner = new Banner();
+  assert.strictEqual(banner.host.style.set["pointer-events"], "none !important", "the banner itself takes no click");
 });

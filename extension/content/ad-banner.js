@@ -1,6 +1,8 @@
 // The ad blocker's banner: a few words at the top left of the player ("Waiting for ad-free feed") while the picture
 // waits for an ad-free copy; and its cover: black over the whole player, with the time left in the middle, while
-// an ad no copy could replace plays. It lies over the player without taking clicks, and its size follows the
+// an ad no copy could replace plays. Both lie over the player without taking clicks; while the cover is on, the
+// page script keeps every click on the player but Twitch's control bar and its menus from reaching the page
+// (passes: Twitch's own click layer would otherwise pause the stream or open the ad's link). Its size follows the
 // player's.
 "use strict";
 
@@ -30,6 +32,19 @@ const AdBanner = (() => {
       -webkit-font-smoothing: antialiased; user-select: none;
     }
   `;
+
+  // The clicks kept from the page while the cover is on, and where on the player they still go: Twitch's control
+  // bar (pause, sound, settings, theatre, fullscreen) and the menus it opens. Twitch's own click layer over the
+  // picture, the ad's link and everything else on the player get none.
+  const COVER_STOPS = ["click", "dblclick", "auxclick", "mousedown", "mouseup", "pointerdown", "pointerup",
+    "touchstart", "touchend", "contextmenu"];
+  const COVER_PASSES = '[data-a-target="player-controls"], [data-a-target^="player-settings"], [role="menu"], '
+    + '[role="dialog"]';
+
+  // Whether a click on this element of the covered player still reaches it.
+  function passes(target) {
+    return !!(target && typeof target.closest === "function" && target.closest(COVER_PASSES));
+  }
 
   // What the banner says now: the words the background sent, until their end (no playlist with an ad since).
   function textAt(ads, now) {
@@ -128,7 +143,7 @@ const AdBanner = (() => {
     }
   }
 
-  return { Banner, textAt, coverLeft, coverText };
+  return { Banner, textAt, coverLeft, coverText, passes, COVER_STOPS, COVER_PASSES };
 })();
 
 if (typeof module !== "undefined") module.exports = AdBanner;

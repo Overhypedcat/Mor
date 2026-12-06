@@ -13,7 +13,7 @@
 > - `## Screens` sketches each page on a frame of `frame` pixels: shapes at `x,y` with size `WxH`, later ones drawn on top, a shape inside another listed under it. The sketch is a reference: build the page responsive, as each shape's text and `note` say.
 > - In a screen, `-> P5` goes to page P5, or opens it if it is a dialog, sheet or pop-up; `=> P7` sends to part P7; `-> close` closes the dialog it is on.
 
-Status: 2.0.10 released (store and GitHub), 2026-12-05.
+Status: 2.0.10 released (store and GitHub), 2026-12-05; 2.0.11 ("Blocking ads" on the player again, the cover takes clicks, Twitch's video ad above the chat hidden) submitted, 2026-12-06.
 
 ## Overview
 Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's ads are replaced by the stream itself, the songs a streamer plays can be taken out of the stream's sound, and 1440p is unlocked through the viewer's own WireGuard VPN. It is a Firefox extension, whose popup (the hub) is where everything is switched and seen, plus a windowless Windows helper that runs only while the extension needs it. The ad blocker lives entirely in the extension; the music filter and the unlock need the helper.
@@ -63,7 +63,7 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 - in: P2 [Mor extension]
 - does: Mor inside the Twitch page (content/twitch.js, ad-banner.js, media-watch.js, player-restart.js, player-row.js): takes the stream's sound for the music filter, shows Mor's words on the player, covers ads, restarts Twitch's player after a break
 - trigger: A Twitch channel page loading, the player's video changing, messages from the background
-- result: The music filter's few words in Twitch's control bar; the "Waiting for ad-free feed" label; the black ad cover with "Ad ends in m:ss" and the sound off; a player restart at a break's end so sound and picture are in step; the player's sound-picture positions in the ad blocker's log
+- result: The music filter's few words in Twitch's control bar; the ad blocker's label at the player's top left ("Blocking ads (720p)" while a copy plays in the ad's place, "Waiting for ad-free feed" while the player waits); the black ad cover with "Ad ends in m:ss" and the sound off, during which only Twitch's control bar and its menus take clicks on the player; a player restart at a break's end so sound and picture are in step; the player's sound-picture positions in the ad blocker's log
 - tech.language: JavaScript
 - tech.runtime: Content scripts on www.twitch.tv and m.twitch.tv
 
@@ -79,8 +79,8 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 ### P8: Mini player hider
 - kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
 - in: P2 [Mor extension]
-- does: Hides Twitch's small picture-by-picture player above the chat, and what it leaves there, while the ad blocker is on (content/mini-player.js and .css)
-- trigger: Twitch opening that player at an ad break
+- does: Hides what Twitch puts above the chat around an ad while the ad blocker is on: its small picture-by-picture player at a break, and its own video ad there (OUTSTREAM_MIRROR_PBYP_VIDEO, a box told by its height's transition) (content/mini-player.js and .css)
+- trigger: Twitch opening that player at an ad break, or playing its video ad above the chat
 - result: Nothing of it shows; its video is muted and gets its sound back when it leaves or the ad blocker is switched off; never anything in or holding the main player, the chat or the page; what was hidden is named in the ad blocker's log
 - tech.language: JavaScript and CSS
 - tech.runtime: Content script and stylesheet at document_start
@@ -226,9 +226,9 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 - S6 question by P5 [Ad blocker]: Does the player still have something to play?
   - "yes" -> S4
   - "no" -> S7
-- S7 step by P6 [Twitch page scripts]: The ad plays covered black, its sound off, with "Ad ends in m:ss" counted on the video's own time; the hub says the ad wasn't blocked and why
+- S7 step by P6 [Twitch page scripts]: The ad plays covered black, its sound off, with "Ad ends in m:ss" counted on the video's own time; a click on the cover goes no further; the hub says the ad wasn't blocked and why
 - S8 end by P6 [Twitch page scripts]: At the break's end Twitch's player restarts so sound and picture are in step, and the cover goes
-- S9 step by P5 [Ad blocker]: The player gets the clean copy's pieces in place of the ad's, numbered on from its own
+- S9 step by P5 [Ad blocker]: The player gets the clean copy's pieces in place of the ad's, numbered on from its own, with "Blocking ads" at its top left
 - S10 end by P6 [Twitch page scripts]: At the break's end Twitch's player restarts so sound and picture are in step
 
 ### F2: A song is taken out
