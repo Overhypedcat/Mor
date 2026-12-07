@@ -13,7 +13,7 @@
 > - `## Screens` sketches each page on a frame of `frame` pixels: shapes at `x,y` with size `WxH`, later ones drawn on top, a shape inside another listed under it. The sketch is a reference: build the page responsive, as each shape's text and `note` say.
 > - In a screen, `-> P5` goes to page P5, or opens it if it is a dialog, sheet or pop-up; `=> P7` sends to part P7; `-> close` closes the dialog it is on.
 
-Status: 2.0.13 (the music filter follows the stream's speed, a cleaner leftover, copies changed when a song isn't coming out, the channel-switch Shazam wait; the waiting stream covered with its time left and why; the modules' rough edges with each other smoothed) submitted to the store and installed for testing, 2026-12-07; 2.0.12 disabled by it.
+Status: 2.0.13 released (store and GitHub), 2026-12-07: the music filter follows the stream's speed, a cleaner leftover, copies changed when a song isn't coming out, the channel-switch Shazam wait; the waiting stream covered with its time left and why; the modules' rough edges with each other smoothed.
 
 ## Overview
 Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's ads are replaced by the stream itself, the songs a streamer plays can be taken out of the stream's sound, and 1440p is unlocked through the viewer's own WireGuard VPN. It is a Firefox extension, whose popup (the hub) is where everything is switched and seen, plus a windowless Windows helper that runs only while the extension needs it. The ad blocker lives entirely in the extension; the music filter and the unlock need the helper.
