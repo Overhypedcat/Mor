@@ -19,7 +19,7 @@ from mor_helper.musicfilter import relay, songs, status
 from mor_helper.session import FilterSession
 from mor_helper.youtube import js_runtimes
 
-VERSION = "2.0.12"
+VERSION = "2.0.13"
 log = logging.getLogger("mor")
 ads_log = logging.getLogger("mor.ads")
 LOG_LINES_AT_ONCE = 500
@@ -115,6 +115,9 @@ class Host:
         elif kind == "retry":
             if sid in self.sessions:
                 self.sessions[sid].retry()
+        elif kind == "removal":
+            if sid in self.sessions:
+                self.sessions[sid].removal(message)
         elif kind == "broken":
             if sid in self.sessions:
                 self.sessions[sid].broken(message.get("text") or "The music filter broke")
@@ -143,7 +146,8 @@ class Host:
     def _unlock(self, message):
         with self.unlock_lock:
             try:
-                result = self.prober(message["channel"], message["token"], self.tunnel)
+                result = self.prober(message["channel"], message["token"], self.tunnel,
+                                     in_use=bool(message.get("inUse")), popout=bool(message.get("adblock")))
             except Exception as error:
                 log.error("unlock: %s", traceback.format_exc())
                 result = {"master": None, "qualities": [], "port": None, "server": None,

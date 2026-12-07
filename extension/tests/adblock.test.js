@@ -1996,7 +1996,8 @@ test("an ad that plays (no ad-free copy, nothing to wait on) is covered until th
   for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
   assert.strictEqual(c.status().cover, null);
   await c.poll(NATIVE_1080, media("n", 0, "aaa", true)); // a pre-roll
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.status().cover)), { channel: "somechannel", endsInMs: 24000, at: c.now });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.status().cover)),
+    { channel: "somechannel", endsInMs: 24000, at: c.now, held: false });
   assert.strictEqual(c.status().onPlayer, false, "no label under the cover");
   c.now += 24000;
   await c.poll(NATIVE_1080, media("n", 12, "aaal", true)); // the ad's last segments, to 30 s
@@ -2008,10 +2009,25 @@ test("an ad that plays (no ad-free copy, nothing to wait on) is covered until th
   assert.strictEqual(c.status().cover, null);
 });
 
-test("an ad held back while the player waits is not covered: only one that plays is", async () => {
+test("an ad held back with no ad-free copy found is covered with its time left, as held; a copy found ends it", async () => {
   const c = await watching();
   for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
   await c.poll(NATIVE_1080, media("n", 100, "llll", false));
+  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
+  assert.strictEqual(c.status().onPlayer, true);
+  const cover = c.status().cover;
+  assert.ok(cover && cover.held, "the waiting stream is covered, told as held");
+  assert.strictEqual(cover.channel, "somechannel");
+  c.backupHasAds("site@android", false);
+  c.now += 5000;
+  await c.poll(NATIVE_1080, media("n", 103, "laaa", true));
+  assert.strictEqual(c.status().cover, null, "a copy plays: the cover goes");
+});
+
+test("an ad held back is not covered while the first search for a copy is still on its way", async () => {
+  const c = await watching();
+  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
+  c.http.delays.set("PlaybackAccessToken", 3000); // (the token asks take their time)
   await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
   assert.strictEqual(c.status().onPlayer, true);
   assert.strictEqual(c.status().cover, null);

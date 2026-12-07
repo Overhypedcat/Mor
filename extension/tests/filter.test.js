@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { Canceller, Filter, Playing, FFT, HOP, DELAY, SIZE } = require("../audio/filter-worklet.js");
+const { Canceller, Filter, Follower, Playing, FFT, HOP, DELAY, SIZE, readCopy, MAX_RATE } = require("../audio/filter-worklet.js");
 
 const SONGS = { 1: ["k1", "Title", "Artist"], 2: ["k2", "Other", "Artist"] };
 
@@ -64,17 +64,70 @@ test("the port takes the song out exactly as the Python filter does", () => {
   assert.strictEqual(heard.reduce((a, b) => a + b, 0), n); // every sample went to the helper
 });
 
-test("the song is mostly gone once the cancellers have learned it", () => {
+test("the song is mostly gone once the cancellers have learned it, the voice over it left", () => {
   const { n, stream, expected } = readFixture();
-  // the fixture's song plays from HOP*20 on: after learning, what's left is far quieter than the stream
-  const from = HOP * 100, to = HOP * 115;
+  // the fixture's song plays from HOP*20 on, 300 parts in a million fast, under a hiss of 0.05 (its "voice", a
+  // sixth of the stream's power): once learned, what's left is about that hiss and little of the song
+  const from = HOP * 30, to = HOP * 110;
   let inPower = 0, outPower = 0;
   for (let i = from; i < to; i++) {
     inPower += stream[0][i] ** 2;
     outPower += expected[0][i + DELAY] ** 2;
   }
-  assert.ok(outPower < inPower * 0.1, `left ${outPower / inPower} of the stream's power`);
+  const voice = 0.05 ** 2 * (to - from);
+  assert.ok(outPower < voice * 1.3, `left ${outPower / voice} of the voice's power`);
+  assert.ok(outPower < inPower * 0.25);
   assert.ok(n > to);
+});
+
+test("the copy is read at the stream's speed: its place and speed follow the song", () => {
+  const { n, timeline, stream, song } = readFixture();
+  const filter = new Filter(() => {}, () => assert.fail("broke"));
+  const [key, title, artist] = SONGS[1];
+  filter.wanted = new Playing(1, { key, title, artist, offset: 0, round: 0 }, song);
+  const end = timeline.find((p) => p.at > 0 && (p.offset !== 0 || p.song !== 1)).at; // (until the first move)
+  for (let start = 0; start < end; start += 128) {
+    filter.push([stream[0].subarray(start, start + 128), stream[1].subarray(start, start + 128)]);
+  }
+  assert.ok(filter.follower.known);
+  assert.ok(Math.abs(filter.follower.rate * 1e6 - 300) < 20, `speed ${filter.follower.rate * 1e6} ppm`);
+  assert.ok(n > end);
+});
+
+test("the removal is told about once a second while a song is taken out", () => {
+  const { stream, song } = readFixture();
+  const told = [];
+  const filter = new Filter(() => {}, () => {}, (r) => told.push(r));
+  const [key, title, artist] = SONGS[1];
+  filter.wanted = new Playing(1, { key, title, artist, offset: 0, round: 0, rate: 3e-4, anchor: 0 }, song);
+  for (let start = 0; start + 128 <= 2.2 * 48000; start += 128) {
+    filter.push([stream[0].subarray(start, start + 128), stream[1].subarray(start, start + 128)]);
+  }
+  assert.strictEqual(told.length, 2);
+  assert.ok(told[1].removed > 3, `${told[1].removed} dB`);
+  assert.ok(Math.abs(told[1].rate - 3e-4) < 5e-5);
+  assert.ok(told[1].clear > 0, "the song was found in step with its copy");
+});
+
+test("the interpolator reads whole samples as they are, and between them the sound there", () => {
+  const tone = Int16Array.from({ length: 4000 }, (_, i) => Math.round(Math.sin(2 * Math.PI * 440 * i / 48000) * 16000));
+  const whole = readCopy(tone, 1000, 0, 64);
+  for (let i = 0; i < 64; i++) assert.ok(Math.abs(whole[i] - tone[1000 + i] / 32768) < 1e-6);
+  const half = readCopy(tone, 1000.5, 0, 64);
+  for (let i = 0; i < 64; i++) {
+    assert.ok(Math.abs(half[i] - Math.sin(2 * Math.PI * 440 * (1000.5 + i) / 48000) * 16000 / 32768) < 2e-4);
+  }
+  assert.ok(readCopy(tone, -500, 0, 64).every((x) => x === 0));
+});
+
+test("a learned speed outlasts a new place; the helper's first guess is held to what can be", () => {
+  const f = new Follower();
+  f.rate = 3e-4; f.known = true;
+  f.place(1000, 0);
+  assert.deepStrictEqual([f.pos, f.rate], [1000, 3e-4]);
+  const g = new Follower();
+  g.place(1000, 5);
+  assert.strictEqual(g.rate, MAX_RATE);
 });
 
 test("without a song the sound goes through, DELAY behind", () => {

@@ -13,7 +13,7 @@
 > - `## Screens` sketches each page on a frame of `frame` pixels: shapes at `x,y` with size `WxH`, later ones drawn on top, a shape inside another listed under it. The sketch is a reference: build the page responsive, as each shape's text and `note` say.
 > - In a screen, `-> P5` goes to page P5, or opens it if it is a dialog, sheet or pop-up; `=> P7` sends to part P7; `-> close` closes the dialog it is on.
 
-Status: 2.0.10 released (store and GitHub), 2026-12-05; 2.0.11 ("Blocking ads" on the player again, no clicking through the ad cover, Twitch's video ad above the chat hidden) stuck in the store's review since 2026-12-06, so the same code was submitted again as 2.0.12, 2026-12-07.
+Status: 2.0.13 (the music filter follows the stream's speed, a cleaner leftover, copies changed when a song isn't coming out, the channel-switch Shazam wait; the waiting stream covered with its time left and why; the modules' rough edges with each other smoothed) submitted to the store and installed for testing, 2026-12-07; 2.0.12 disabled by it.
 
 ## Overview
 Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's ads are replaced by the stream itself, the songs a streamer plays can be taken out of the stream's sound, and 1440p is unlocked through the viewer's own WireGuard VPN. It is a Firefox extension, whose popup (the hub) is where everything is switched and seen, plus a windowless Windows helper that runs only while the extension needs it. The ad blocker lives entirely in the extension; the music filter and the unlock need the helper.
@@ -88,9 +88,9 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 ### P9: Filter worklet
 - kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
 - in: P2 [Mor extension]
-- does: Subtracts the lined-up song from the stream's sound in the tab (audio/filter-worklet.js, a sample-exact port of the helper's canceller.py and relay.Filter)
+- does: Subtracts the lined-up song from the stream's sound in the tab, reading the copy at the stream's own speed (the streamer's clocks drift) and turning down what's left of the song where it's measured to leak (audio/filter-worklet.js, a sample-exact port of the helper's canceller.py, follow.py and relay.Filter); rests while the video stalls or an ad is covered
 - trigger: The music filter on for the channel and a song lined up
-- result: The stream plays without the song; checked against the Python original by tests/filter.test.js with fixtures/filter.bin
+- result: The stream plays without the song; how many dB came out each second goes back to the helper; checked against the Python original by tests/filter.test.js with fixtures/filter.bin
 - tech.language: JavaScript
 - tech.runtime: AudioWorklet
 
@@ -114,7 +114,7 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 - in: P10 [Mor Helper]
 - does: Names the song the streamer plays and lines up its clean copy (musicfilter/relay.py, session.py, songs.py, align.py, canceller.py, unnamed.py)
 - trigger: The stream's sound arriving while the filter is on for the channel
-- result: A 5 s clip every 20 s to Shazam (songs heard before are looked for locally first; a shared request budget across tabs); the clean copy from YouTube Music, then YouTube (top 3 each), cached; the copy lined up (bar 14) and its samples sent to the worklet; status words for the pill and hub
+- result: A 5 s clip every 20 s to Shazam (songs heard before are looked for locally first; a shared request budget across tabs and channels, a new channel's first clip waiting its turn too); the clean copy from YouTube Music, then YouTube (top 3 each), cached; the copy lined up (bar 14), its speed against the stream fitted, and its samples sent to the worklet; a copy that takes almost nothing out for 15 s is swapped for the next; status words for the pill and hub
 - tech.language: Python
 - tech.runtime: The helper's process
 
@@ -123,7 +123,7 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 - in: P10 [Mor Helper]
 - does: Asks Twitch for the stream's list of qualities through the viewer's WireGuard VPN (unlock.py, vpn.py)
 - trigger: A stream's first playlist request in a tab, while the unlock is on
-- result: Twitch's list as seen through the VPN (streamlink over wireproxy), and a SOCKS port for the tab's video
+- result: Twitch's list as seen through the VPN (streamlink over wireproxy, its token as the popout player's while the ad blocker is on), and a SOCKS port for the tab's video; a tunnel another tab uses is never stopped or moved by an ask
 - tech.language: Python
 - tech.runtime: The helper's process, with wireproxy
 
@@ -222,7 +222,7 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 - S4 question by P5 [Ad blocker]: Is one of the copies free of the ad?
   - "yes" -> S9
   - "no" -> S5
-- S5 step by P5 [Ad blocker]: The ad is cut out and the player waits on what it has, with "Waiting for ad-free feed" on it; the copies are asked again every 4 s
+- S5 step by P5 [Ad blocker]: The ad is cut out and the player waits on what it has, with "Waiting for ad-free feed" on it; once a search finds no copy, the still player is covered black with "Ad ends in m:ss" counted by the clock and why it waits; the copies are asked again every 4 s
 - S6 question by P5 [Ad blocker]: Does the player still have something to play?
   - "yes" -> S4
   - "no" -> S7
@@ -241,15 +241,15 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 - S15 question by P12 [Music filter]: Does a copy line up with the stream?
   - "yes" -> S16
   - "no" -> S12
-- S16 end by P9 [Filter worklet]: The song is subtracted from the stream's sound, sample-exact, until it ends or loses step
+- S16 end by P9 [Filter worklet]: The song is subtracted from the stream's sound at the stream's own speed, until it ends or loses step (or, taking almost nothing out for 15 s, the next copy is tried)
 
 ### F3: 1440p is unlocked
-- S17 step by P4 [Background]: On a stream's first playlist request in the tab, the helper is asked for Twitch's list of qualities through the VPN
+- S17 step by P4 [Background]: On a stream's first playlist request in the tab (never a preview's), the helper is asked for Twitch's list of qualities through the VPN, unless the channel was answered in the last minutes
 - S18 step by P13 [1440p unlock]: Twitch is asked with streamlink over wireproxy, with the viewer's login
 - S19 question by P4 [Background]: Does that list offer more qualities than Twitch's own?
   - "yes" -> S20
   - "no" -> S21
 - S20 end by P4 [Background]: That list goes into the player, and only this tab's video requests go through the SOCKS tunnel
-- S21 end by P4 [Background]: The player keeps Twitch's own list, direct
+- S21 end by P4 [Background]: The player keeps Twitch's own list, direct; the answer is remembered for the channel a few minutes, and a tunnel no tab uses any more stops a minute later
 
 <!-- ante-layout {"P1":[0,0],"P10":[920,0],"P11":[0,0],"P12":[460,0],"P13":[460,220],"P14":[0,220],"P15":[920,220],"P16":[460,220],"P17":[920,-220],"P18":[1380,0],"P19":[1380,220],"P2":[460,0],"P20":[1380,440],"P21":[0,220],"P3":[0,0],"P4":[460,0],"P5":[920,0],"P6":[460,220],"P7":[0,220],"P8":[920,220],"P9":[460,440]} -->

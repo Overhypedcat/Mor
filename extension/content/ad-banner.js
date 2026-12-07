@@ -18,11 +18,18 @@ const AdBanner = (() => {
       align-items: center; justify-content: center;
     }
     .cover.on { display: flex; }
+    .words { display: flex; flex-direction: column; align-items: center; gap: 0.6em; padding: 0 1.5em; }
     .time {
-      color: #fff; text-align: center; padding: 0 1em;
+      color: #fff; text-align: center;
       font: 500 clamp(13px, 2.6cqw, 34px)/1.3 Inter, "Roobert", "Helvetica Neue", Helvetica, Arial, sans-serif;
       font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; user-select: none;
     }
+    .why {
+      color: rgba(255, 255, 255, 0.72); text-align: center; max-width: 46em;
+      font: 400 clamp(11px, 1.3cqw, 17px)/1.45 Inter, "Roobert", "Helvetica Neue", Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased; user-select: none;
+    }
+    .why:empty { display: none; }
     .label {
       position: absolute; top: calc(var(--below, 0px) + clamp(6px, 1.2cqw, 14px)); left: clamp(6px, 1.2cqw, 14px);
       max-width: calc(100% - 2 * clamp(6px, 1.2cqw, 14px)); box-sizing: border-box;
@@ -60,9 +67,22 @@ const AdBanner = (() => {
     return cover.endsInMs + lead - played;
   }
 
+  // Why the player is black, under the time: Twitch puts its ads into the stream itself, and the cover says what
+  // Mor did about this one (held: the stream waits on it cut out; else it plays under the black, its sound off).
+  const WHY_HELD = "Twitch put an ad into the stream here. Mor cut it out, but Twitch has no ad-free copy of the "
+    + "stream to show in its place right now, so the stream waits until the ad is over.";
+  const WHY_PLAYED = "Twitch put an ad into the stream here, and has no ad-free copy of the stream to show in its "
+    + "place right now. Mor hides the ad and mutes it until it is over.";
+
+  function coverWhy(held) {
+    return held ? WHY_HELD : WHY_PLAYED;
+  }
+
   // The cover's words: "Ad ends in 0:32", or, with its end not given, that it waits for it.
-  function coverText(left) {
-    if (left == null) return "Ad playing, waiting for it to end";
+  // held: the stream waits on the ad; past its count it waits only for Twitch to send the stream again.
+  function coverText(left, held = false) {
+    if (held && left != null && left <= 0) return "Ad over, waiting for the stream";
+    if (left == null) return held ? "Waiting for the ad to end" : "Ad playing, waiting for it to end";
     const seconds = Math.max(1, Math.ceil(left / 1000));
     return `Ad ends in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   }
@@ -89,15 +109,20 @@ const AdBanner = (() => {
       this.time = document.createElement("div");
       this.time.className = "time";
       this.time.setAttribute("role", "timer");
-      this.coverBox.append(this.time);
+      this.why = document.createElement("div");
+      this.why.className = "why";
+      const words = document.createElement("div");
+      words.className = "words";
+      words.append(this.time, this.why);
+      this.coverBox.append(words);
       root.append(style, this.coverBox, this.label);
       this.drawn = null;
       this.timeDrawn = null;
     }
 
-    // Covers the player black with the time left in the middle (time: its words), or takes the cover off (null).
-    // The label stays hidden meanwhile.
-    cover(container, time) {
+    // Covers the player black with the time left in the middle (time: its words) and why under it, or takes the
+    // cover off (null). The label stays hidden meanwhile.
+    cover(container, time, why = "") {
       if (!container || time == null) {
         if (this.coverBox.classList.contains("on")) this.coverBox.classList.remove("on");
         this.label.hidden = false;
@@ -112,6 +137,7 @@ const AdBanner = (() => {
         this.timeDrawn = time;
         this.time.textContent = time;
       }
+      if (this.why.textContent !== why) this.why.textContent = why;
     }
 
     // Shows text over the player (container: the element the video fills), or takes the banner away (null).
@@ -143,7 +169,7 @@ const AdBanner = (() => {
     }
   }
 
-  return { Banner, textAt, coverLeft, coverText, passes, COVER_STOPS, COVER_PASSES };
+  return { Banner, textAt, coverLeft, coverText, coverWhy, passes, COVER_STOPS, COVER_PASSES };
 })();
 
 if (typeof module !== "undefined") module.exports = AdBanner;

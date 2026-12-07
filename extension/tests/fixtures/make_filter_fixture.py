@@ -4,7 +4,8 @@ filter.test.js to check the tab's port against. Run with the helper's Python aft
     helper\\.venv\\Scripts\\python extension\\tests\\fixtures\\make_filter_fixture.py
 
 The song goes through each case the Filter tells apart: none yet, a new song, a small move (followed without a
-restart), a jump (restart, the shape kept), a retry (new round: from nothing), and none again.
+restart), a jump (restart, the shape kept), a retry (new round: from nothing), and none again. The stream plays the
+song 300 parts in a million fast (as a streamer's clocks can), so the Follower's place and speed are checked too.
 Layout (little-endian): int32 count, then per piece of the timeline its header and samples; see filter.test.js.
 """
 import struct
@@ -15,7 +16,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "helper"))
-from mor_helper.musicfilter import relay  # noqa: E402
+from mor_helper.musicfilter import follow, relay  # noqa: E402
 from mor_helper.musicfilter.canceller import HOP  # noqa: E402
 from mor_helper.musicfilter.songs import Song  # noqa: E402
 
@@ -28,7 +29,8 @@ voice = (rng.standard_normal((2, n)) * 0.05).astype(np.float32)
 t = np.arange(n) / RATE
 gain = (0.6 + 0.3 * np.sin(2 * np.pi * 0.5 * t)).astype(np.float32)
 heard_song = np.zeros((2, n), np.float32)
-heard_song[:, 3:] = song[:, :n - 3] / 32768.0  # a little delay, as the streamer's setup has
+fast = np.stack([follow.read(song[ch], 0, 3e-4, n) for ch in range(2)])  # (300 parts in a million fast)
+heard_song[:, 3:] = fast[:, :n - 3]  # a little delay, as the streamer's setup has
 stream = (heard_song * gain + voice).astype(np.float32)
 
 key = Song("k1", "Title", "Artist")

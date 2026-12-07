@@ -46,6 +46,9 @@ class FakeSession:
     def retry(self):
         self.retried += 1
 
+    def removal(self, message):
+        self.removals = getattr(self, "removals", []) + [message["removed"]]
+
     def snapshot(self):
         return {"sid": self.sid}
 
@@ -77,6 +80,12 @@ class HostTests(unittest.TestCase):
         self.assertEqual((session.heard, session.retried), (["AAAA"], 1))
         self.assertTrue(session.stopped)  # Firefox closed the connection: everything stops
         self.assertEqual(h.sessions, {})
+
+    def test_the_tabs_removal_goes_to_its_filter(self):
+        self.run_host({"type": "filter-start", "sid": "1"}, {"type": "removal", "sid": "1", "removed": 12.5},
+                      {"type": "removal", "sid": "nobody", "removed": 3.0})
+        session, = FakeSession.made
+        self.assertEqual(session.removals, [12.5])
 
     def test_starting_again_replaces_the_tabs_filter(self):
         self.run_host({"type": "filter-start", "sid": "1"}, {"type": "filter-start", "sid": "1"},
@@ -169,19 +178,23 @@ class HostTests(unittest.TestCase):
         self.assertEqual(replies[2]["servers"], [])
 
     def test_an_unlock_is_answered_with_its_id(self):
-        def prober(channel, token, tunnel):
+        told = []
+
+        def prober(channel, token, tunnel, in_use=False, popout=False):
+            told.append((in_use, popout))
             return {"master": "#EXTM3U", "qualities": ["1440p60"], "error": None, "port": 1, "server": "a"}
         h = host.Host(wire(), io.BytesIO(), prober=prober)
         h.writer = io.BytesIO()
-        h.handle({"type": "unlock", "id": 7, "channel": "x", "token": "t"})
+        h.handle({"type": "unlock", "id": 7, "channel": "x", "token": "t", "inUse": True, "adblock": True})
         deadline = time.monotonic() + 2
         while not h.writer.getvalue() and time.monotonic() < deadline:
             time.sleep(0.01)
         reply, = unwire(h.writer.getvalue())
         self.assertEqual((reply["id"], reply["master"], reply["channel"]), (7, "#EXTM3U", "x"))
+        self.assertEqual(told, [(True, True)])
 
     def test_an_unlock_that_crashes_is_said(self):
-        def prober(*a):
+        def prober(*a, **k):
             raise RuntimeError("boom")
         h = host.Host(wire(), io.BytesIO(), prober=prober)
         h._unlock({"id": 1, "channel": "x", "token": "t"})

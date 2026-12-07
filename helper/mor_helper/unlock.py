@@ -21,8 +21,10 @@ def is_quality(name):
     return name not in NOT_QUALITIES and not name.endswith("_portrait")
 
 
-def fetch(channel, proxy, token, session_factory=Streamlink):
-    """(multivariant playlist text, qualities, error) for a live channel through the proxy; text None on failure."""
+def fetch(channel, proxy, token, session_factory=Streamlink, popout=False):
+    """(multivariant playlist text, qualities, error) for a live channel through the proxy; text None on failure.
+    popout: the token asked as Twitch's popout player's (the page's own is, while Mor's ad blocker is on: Twitch
+    gives it fewer ads; streamlink's own default is the embedded player's)."""
     session = session_factory({"http-proxy": proxy})
     seen = {}
 
@@ -31,8 +33,11 @@ def fetch(channel, proxy, token, session_factory=Streamlink):
             seen["master"] = response.text
 
     session.http.hooks["response"].append(keep_master)
-    options = Options({"api-header": [("Authorization", f"OAuth {token}")],
-                       "supported-codecs": vpn.CODECS.split(","), "low-latency": True})
+    settings = {"api-header": [("Authorization", f"OAuth {token}")],
+                "supported-codecs": vpn.CODECS.split(","), "low-latency": True}
+    if popout:
+        settings["access-token-param"] = [("playerType", "popout")]
+    options = Options(settings)
     try:
         streams = session.streams(f"https://twitch.tv/{channel}", options=options)
     except Exception as error:  # streamlink's PluginError and the connection's own
@@ -43,9 +48,10 @@ def fetch(channel, proxy, token, session_factory=Streamlink):
     return seen["master"], qualities, None
 
 
-def probe(channel, token, tunnel, servers=None, fetcher=fetch):
+def probe(channel, token, tunnel, servers=None, fetcher=fetch, in_use=False, popout=False):
     """Ask through each server until one answers: {master, qualities, error, port, server}. The tunnel stays up on
-    the server that answered (the tab's video goes through it); when none did it's stopped."""
+    the server that answered (the tab's video goes through it); when none did it's stopped. in_use: another tab's
+    video goes through the tunnel now: only its server is asked, and it stays up whatever the answer."""
     servers = vpn.configs() if servers is None else servers
     if not vpn.wireproxy_path():
         return _failed(told("Tunnel missing", "The tunnel program is missing, run Mor's installer again"))
@@ -53,18 +59,22 @@ def probe(channel, token, tunnel, servers=None, fetcher=fetch):
         return _failed(told("No VPN servers", "No VPN servers yet"))
     error = None
     ordered = sorted(servers, key=lambda conf: conf != tunnel.conf)  # the one up already first: no restart
+    keep = in_use and tunnel.running()
+    if keep:
+        ordered = [tunnel.conf]
     for conf in ordered:
         if not (tunnel.running() and tunnel.conf == conf) and not tunnel.start(conf):
             error = error or f"Couldn't connect to {conf.stem}"
             continue
-        master, qualities, problem = fetcher(channel, tunnel.proxy, token)
+        master, qualities, problem = fetcher(channel, tunnel.proxy, token, popout=popout)
         if master:
             return {"master": master, "qualities": qualities, "error": None, "port": tunnel.port,
                     "server": conf.stem}
         error = problem
         if problem and "authorization" in problem.lower():
             break  # the token, not the server: no point trying the others
-    tunnel.stop()
+    if not keep:
+        tunnel.stop()
     if error and "authorization" in error.lower():
         return _failed(told("Login rejected", "Twitch rejected the login, log in to Twitch in Firefox again"))
     if error and error.startswith("Couldn't connect"):

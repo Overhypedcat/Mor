@@ -128,10 +128,10 @@ function load() {
     + "place() {} remove() {} update(model) { this.model = model; } } };", sandbox);
   // the banner draws nothing here: what it was told is kept (its time and words are ad-banner.js's own, tested there)
   sandbox.RealAdBanner = require("../content/ad-banner.js");
-  vm.runInContext("var AdBanner = { textAt: RealAdBanner.textAt, coverLeft: RealAdBanner.coverLeft, coverText: RealAdBanner.coverText, "
+  vm.runInContext("var AdBanner = { textAt: RealAdBanner.textAt, coverLeft: RealAdBanner.coverLeft, coverText: RealAdBanner.coverText, coverWhy: RealAdBanner.coverWhy, "
     + "Banner: class { constructor() { banners.push(this); this.time = null; } "
     + "show(container, text, below) { this.container = container; this.text = text; this.below = below; } "
-    + "cover(container, time) { this.coverOn = container; this.time = time; } }, "
+    + "cover(container, time, why) { this.coverOn = container; this.time = time; this.why = why; } }, "
     + "passes: RealAdBanner.passes, COVER_STOPS: RealAdBanner.COVER_STOPS };", sandbox);
   // starting Twitch's player again (content/player-restart.js, tested on its own): what it was asked
   vm.runInContext("var restarted = []; var MorPlayerRestart = { restart: (video, page) => { restarted.push(video); "
@@ -168,6 +168,7 @@ function load() {
     },
     problems: () => sent.filter((m) => m.type === "audio").map((m) => m.problem),
     restarted: () => sandbox.restarted,
+    dispatch: (kind, target) => { for (const fn of pageListeners[kind] || []) fn({ target }); },
   };
 }
 
@@ -417,6 +418,62 @@ test("an ad no copy could replace is covered black with its time left, its sound
   t.intervals[2]();
   assert.strictEqual(t.banners[0].time, null);
   assert.strictEqual(stream.muted, false);
+});
+
+test("a stream waiting on an ad with no ad-free copy is covered, counted by the clock, and says why", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0,
+    cover: { channel: "someone", endsInMs: 24000, at: Date.now(), held: true } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:24", "the picture stands still: nothing behind it to add");
+  assert.strictEqual(t.banners[0].why, t.sandbox.RealAdBanner.coverWhy(true));
+  t.clock.ahead = 10000; // (the video's own time stands still meanwhile)
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:14");
+  t.clock.ahead = 30000; // past its count while still told held: kept on, at no time left
+  await t.say({ type: "ads", banner: null, until: 0,
+    cover: { channel: "someone", endsInMs: -6000, at: Date.now() + 30000, held: true } }); // (its newest video past the ad's end)
+  assert.strictEqual(t.banners[0].time, "Ad over, waiting for the stream");
+  await t.say({ type: "ads", banner: null, until: 0, cover: null }); // a copy plays, or the break is over
+  assert.strictEqual(t.banners[0].time, null);
+  assert.strictEqual(stream.muted, false);
+});
+
+test("an ad that plays says why it's covered, in other words than a waiting stream", () => {
+  const AdBanner = require("../content/ad-banner.js");
+  assert.match(AdBanner.coverWhy(false), /hides the ad and mutes it/);
+  assert.match(AdBanner.coverWhy(true), /the stream waits until the ad is over/);
+});
+
+test("the music filter rests while the stream stalls or is covered, and goes on when it plays", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "filter", on: true });
+  const port = t.nodes[0].port;
+  const last = () => port.messages.filter((m) => m.type === "paused").at(-1).paused;
+  assert.strictEqual(last(), false);
+  t.dispatch("waiting", stream);
+  assert.strictEqual(last(), true);
+  t.dispatch("playing", stream);
+  assert.strictEqual(last(), false);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  assert.strictEqual(last(), true);
+  await t.say({ type: "ads", banner: null, until: 0, cover: null });
+  stream.currentTime = 200;
+  t.intervals[2]();
+  assert.strictEqual(last(), false);
+});
+
+test("the filter's removal goes to the background with the tab's session", async () => {
+  const t = load();
+  t.videos.push(t.video("stream", 1200));
+  await t.say({ type: "filter", on: true });
+  const start = t.sent.find((m) => m.type === "filter-start");
+  t.nodes[0].port.onmessage({ data: { type: "removal", removed: 12.5, clear: 18, rate: 2e-4, gap: 0.1 } });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.sent.at(-1))),
+    { type: "removal", sid: start.sid, removed: 12.5, clear: 18, rate: 2e-4, gap: 0.1 });
 });
 
 test("while an ad is covered, clicks on the player reach only Twitch's control bar; after, all of them again", async () => {

@@ -39,7 +39,7 @@ class ProbeTests(unittest.TestCase):
         tunnel = FakeTunnel(lambda conf: conf.stem != "a")
         fetched = []
 
-        def fetcher(channel, proxy, token):
+        def fetcher(channel, proxy, token, popout=False):
             fetched.append((channel, proxy, token))
             return MASTER, ["1080p60", "1440p60"], None
         result = unlock.probe("someone", "tok", tunnel, SERVERS, fetcher)
@@ -53,13 +53,29 @@ class ProbeTests(unittest.TestCase):
     def test_a_tunnel_already_up_is_asked_first_without_a_restart(self):
         tunnel = FakeTunnel()
         tunnel.start(SERVERS[2])
-        result = unlock.probe("x", "t", tunnel, SERVERS, lambda *a: (MASTER, ["1440p60"], None))
+        result = unlock.probe("x", "t", tunnel, SERVERS, lambda *a, **k: (MASTER, ["1440p60"], None))
         self.assertEqual(result["server"], "c")
         self.assertEqual(tunnel.started, ["c"])
 
+    def test_a_tunnel_another_tab_uses_stays_up_on_its_server_whatever_the_answer(self):
+        tunnel = FakeTunnel()
+        tunnel.start(SERVERS[1])
+        result = unlock.probe("x", "t", tunnel, SERVERS, lambda *a, **k: (None, [], "x isn't live through the VPN"),
+                              in_use=True)
+        self.assertIsNone(result["master"])
+        self.assertEqual(tunnel.started, ["b"])  # no other server tried: that would move the other tab's video
+        self.assertEqual(tunnel.stopped, 0)
+        self.assertTrue(tunnel.running())
+
+    def test_the_token_is_asked_as_the_popout_players_when_told(self):
+        asked = []
+        unlock.probe("x", "t", FakeTunnel(), SERVERS,
+                     lambda *a, popout=False: (asked.append(popout), (MASTER, ["1440p60"], None))[1], popout=True)
+        self.assertEqual(asked, [True])
+
     def test_a_rejected_login_stops_at_the_first_and_says_so(self):
         tunnel = FakeTunnel()
-        result = unlock.probe("x", "t", tunnel, SERVERS, lambda *a: (None, [], "Unauthorized: authorization failed"))
+        result = unlock.probe("x", "t", tunnel, SERVERS, lambda *a, **k: (None, [], "Unauthorized: authorization failed"))
         self.assertEqual(tunnel.started, ["a"])
         self.assertIn("rejected the login", result["error"])
         self.assertTrue(result["error"].startswith("Login rejected | "))
@@ -67,7 +83,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_nothing_answering_is_said(self):
         tunnel = FakeTunnel(lambda conf: False)
-        result = unlock.probe("x", "t", tunnel, SERVERS, lambda *a: (MASTER, [], None))
+        result = unlock.probe("x", "t", tunnel, SERVERS, lambda *a, **k: (MASTER, [], None))
         self.assertIsNone(result["master"])
         self.assertIn("Couldn't connect to a", result["error"])
         self.assertTrue(result["error"].startswith("VPN connect failed | "))
@@ -112,6 +128,12 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(self.plugin_options.get("api-header"), [("Authorization", "OAuth tok")])
         self.assertEqual(self.plugin_options.get("supported-codecs"), ["h264", "h265"])
         self.assertEqual(self.url, "https://twitch.tv/x")
+
+    def test_the_popout_players_token_is_asked_for_when_told(self):
+        unlock.fetch("x", "p", "t", self.session({"1440p60": 1}), popout=True)
+        self.assertEqual(self.plugin_options.get("access-token-param"), [("playerType", "popout")])
+        unlock.fetch("x", "p", "t", self.session({"1440p60": 1}))
+        self.assertIsNone(self.plugin_options.get("access-token-param"))  # (streamlink's own: the embedded player's)
 
     def test_offline_and_errors_are_said(self):
         self.assertEqual(unlock.fetch("x", "p", "t", self.session({}))[2], "x isn't live through the VPN")

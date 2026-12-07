@@ -22,6 +22,10 @@ class FakeTracker:
     def retry_soon(self):
         self.retried += 1
 
+    def removal(self, removed_db, clear=None):
+        self.removals = getattr(self, "removals", []) + [removed_db]
+        self.clears = getattr(self, "clears", []) + [clear]
+
 
 class SessionTests(unittest.TestCase):
     def setUp(self):
@@ -64,17 +68,30 @@ class SessionTests(unittest.TestCase):
         session = FilterSession("t", self.sent.append, budget, library=object(), tracker_factory=FakeTracker)
         self.assertIs(session.tracker.budget, budget)
 
+    def test_the_tabs_removal_goes_to_the_tracker_and_every_ten_seconds_to_the_log(self):
+        with self.assertLogs("mor.filter", "INFO") as logged:
+            for second in range(10):
+                self.session.removal({"type": "removal", "removed": 12.4 + second, "clear": 20, "rate": 1.99e-4,
+                                      "gap": 0.04})
+            self.session.removal({"type": "removal", "removed": "nonsense"})  # (dropped)
+            self.session.removal({"type": "removal", "removed": float("nan")})
+        self.assertEqual(len(self.session.tracker.removals), 10)
+        self.assertEqual(self.session.tracker.clears, [20] * 10)
+        self.assertEqual([r.getMessage() for r in logged.records],
+                         ["tab1 removing: 12 13 14 15 16 17 18 19 20 21 dB the last 10 s, the song 199 ppm fast "
+                          "against its copy, +0.04 samples off"])
+
     def test_a_new_song_sends_its_copy_first_then_its_place(self):
         sound = (np.arange(2 * 10, dtype=np.int16).reshape(2, 10))
         song = Song("k1", "Title", "Artist")
-        self.session.tracker.playing = relay.Playing(song, sound, None, -4, "vid1", 2)
+        self.session.tracker.playing = relay.Playing(song, sound, None, -4, "vid1", 2, rate=2e-4, anchor=48000)
         self.session.tell_playing()
         copy, place = self.sent
         self.assertEqual(copy["type"], "copy")
         self.assertEqual((copy["copy"], copy["part"], copy["parts"], copy["length"]), ("vid1", 0, 1, 10))
         self.assertEqual(np.frombuffer(base64.b64decode(copy["data"]), "<i2").tolist(), sound.ravel().tolist())
         self.assertEqual(place["playing"], {"key": "k1", "title": "Title", "artist": "Artist", "copy": "vid1",
-                                            "offset": -4, "round": 2})
+                                            "offset": -4, "round": 2, "rate": 2e-4, "anchor": 48000})
         self.session.tell_playing()  # nothing changed: nothing sent
         self.assertEqual(len(self.sent), 2)
 
@@ -82,7 +99,7 @@ class SessionTests(unittest.TestCase):
         playing = relay.Playing(Song("k", "T", "A"), np.zeros((2, 4), np.int16), None, 0, "v", 0)
         self.session.tracker.playing = playing
         self.session.tell_playing()
-        self.session.tracker.playing = playing.moved_to(100)
+        self.session.tracker.playing = playing.moved_to(100, 0)
         self.session.tell_playing()
         self.session.tracker.playing = None
         self.session.tell_playing()

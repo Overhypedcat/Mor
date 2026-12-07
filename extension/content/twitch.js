@@ -28,6 +28,8 @@
   let sid = null;
   let copy = null; // a song's copy on its way: {id, length, buffer, got, parts}
   let audioProblem = null;
+  let stalled = false; // the video waits for data (tellPaused)
+  let covered = false; // the ad cover is on (tellPaused)
   // as the background last said
   let filterState = { state: "listening", problem: null, step: null, retryAt: 0, stepUntil: 0, problemUntil: 0 };
   // the retry button: the song looked for afresh, or, with the sound not started, its start tried again at once
@@ -40,7 +42,9 @@
   let banner = null; // made when there's first something to show
   let silenced = null; // the video whose sound Mor turned off for a covered ad: {video, byMor (it was on before)}
   // the covered ad as last told, and where the player stood then: {told (the message's), cover (as counted on),
-  // video, start (its currentTime), lead, left}
+  // video, start (its currentTime), startAt (the clock then), lead, left, byClock}. A held stream (told.held: it
+  // stands still on its ad, cut out) is counted by the clock, as its picture doesn't move; a playing ad by the
+  // picture's own progress.
   let covering = null;
   let shielded = null; // the covered player's container, whose clicks are kept from the page (AdBanner.passes)
   const COVER_MARGIN_MS = 2000; // the cover stays this long past the end it counts to (the newest segment isn't
@@ -159,7 +163,8 @@
       outputChannelCount: [2] });
     const mine = sid;
     node.port.onmessage = (event) => fromWorklet(mine, event.data);
-    node.port.postMessage({ type: "paused", paused: v.paused });
+    stalled = false;
+    tellPaused();
     source.connect(node).connect(context.destination);
     tell({ type: "filter-start", sid });
   }
@@ -177,7 +182,8 @@
     source.disconnect();
     source.connect(node);
     video = v;
-    node.port.postMessage({ type: "paused", paused: v.paused });
+    stalled = false;
+    tellPaused();
   }
 
   function stopFilter() {
@@ -203,6 +209,9 @@
     if (mine !== sid) return;
     if (message.type === "heard") tell({ type: "heard", sid, samples: message.samples });
     else if (message.type === "broken") tell({ type: "broken", sid, text: message.text });
+    else if (message.type === "removal") {
+      tell({ type: "removal", sid, removed: message.removed, clear: message.clear, rate: message.rate, gap: message.gap });
+    }
     else if (message.type === "broken-copy") {
       tell({ type: "broken", sid, text: "Copy incomplete | The song's copy didn't arrive whole, the filter waits "
         + "for the next" });
@@ -323,9 +332,18 @@
     }
   }
 
-  for (const kind of ["pause", "play", "playing"]) {
+  // The filter rests (takes nothing in, so the helper hears nothing) while the stream doesn't play: paused, stalled
+  // waiting for video (an ad held back, a player restart, buffering), or under the ad cover: silence or an ad heard
+  // there would cost Shazam requests and put the song's place off by the time it lasted.
+  function tellPaused() {
+    if (node && video) node.port.postMessage({ type: "paused", paused: video.paused || stalled || covered });
+  }
+  for (const kind of ["pause", "play", "playing", "waiting", "emptied"]) {
     document.addEventListener(kind, (event) => {
-      if (event.target === video && node) node.port.postMessage({ type: "paused", paused: video.paused });
+      if (event.target !== video) return;
+      if (kind === "waiting" || kind === "emptied") stalled = true;
+      else if (kind === "playing") stalled = false;
+      tellPaused();
     }, true);
   }
   // a click is what lets the page play sound: the filter can start then, if it was waiting for one
@@ -371,33 +389,43 @@
     // (each time it's told, the count starts again from where the player stands; told off, the count it has runs
     // out by itself, so the ad it was counting is covered to its end: a cover with no end given goes at once)
     if (told && v && (!covering || covering.told !== told || covering.video !== v)) {
-      const fresh = { told, cover: told, video: v, start: v.currentTime, lead: leadMs(v) };
+      const byClock = Boolean(told.held);
+      const fresh = { told, cover: told, video: v, start: v.currentTime, startAt: now, lead: byClock ? 0 : leadMs(v),
+        byClock };
       // (a new count within a segment or so of the running one is the playlist's and the buffer's own unevenness,
       // not news: the running one goes on, so the time counts down evenly; a real change, such as a break's next
       // ad, is taken)
-      const running = covering && covering.video === v && covering.cover.endsInMs != null && told.endsInMs != null
-        ? AdBanner.coverLeft(covering.cover, covering.lead, (v.currentTime - covering.start) * 1000) : null;
+      const running = covering && covering.video === v && covering.byClock === byClock
+        && covering.cover.endsInMs != null && told.endsInMs != null
+        ? AdBanner.coverLeft(covering.cover, covering.lead, coverPlayed(covering, v, now)) : null;
       // (a longer one is taken sooner: the cover mustn't go before the ad)
       const apart = running == null ? null : AdBanner.coverLeft(fresh.cover, fresh.lead, 0) - running;
       const keep = apart != null && apart > -COVER_EVEN_MS && apart < COVER_LONGER_MS;
       covering = keep ? { ...covering, told } : fresh;
-    } else if (!told && covering && covering.cover.endsInMs == null) {
-      covering = null;
+    } else if (!told && covering && (covering.cover.endsInMs == null || covering.byClock)) {
+      covering = null; // (a held stream told off plays again: its cover goes at once)
     }
     let time = null;
     // (only on the channel it's for: not on a video, a clip or another channel Twitch's page moved on to)
     if (covering && v && covering.video === v && covering.cover.channel === channel) {
       // (the player started again on this video, its time back near 0: counted on from what was left)
-      if (v.currentTime < covering.start && covering.left != null) {
+      if (!covering.byClock && v.currentTime < covering.start && covering.left != null) {
         covering = { ...covering, cover: { ...covering.cover, endsInMs: covering.left }, start: v.currentTime, lead: 0 };
       }
-      const left = AdBanner.coverLeft(covering.cover, covering.lead, (v.currentTime - covering.start) * 1000);
+      const left = AdBanner.coverLeft(covering.cover, covering.lead, coverPlayed(covering, v, now));
       covering.left = left;
-      if (left == null ? now - covering.cover.at < COVER_STALE_MS : left > -COVER_MARGIN_MS) time = AdBanner.coverText(left);
+      // (a held stream is covered as long as it's told held, past its count too: it plays again only then)
+      const on = left == null ? now - covering.cover.at < COVER_STALE_MS
+        : left > -COVER_MARGIN_MS || (covering.byClock && Boolean(told));
+      if (on) time = AdBanner.coverText(left, covering.byClock);
     }
     if (time == null && covering && (!told || covering.video !== v)) covering = null;
-    banner.cover(container, time);
+    banner.cover(container, time, time != null ? AdBanner.coverWhy(covering.byClock) : "");
     shielded = time != null ? container : null;
+    if ((time != null) !== covered) {
+      covered = time != null;
+      tellPaused();
+    }
     silence(time != null ? v : null);
     banner.show(container, time != null ? null : text, container ? headerReach(container) : 0);
   }
@@ -414,6 +442,11 @@
       event.stopImmediatePropagation();
       if (event.cancelable && type !== "contextmenu") event.preventDefault();
     }, true);
+  }
+
+  // How much of the covered ad has gone by since its count was told (ms): by the picture, or by the clock.
+  function coverPlayed(cover, video, now) {
+    return cover.byClock ? now - cover.startAt : (video.currentTime - cover.start) * 1000;
   }
 
   // How far the player's picture is behind the newest video it has (ms): the ad's end reaches the screen this much

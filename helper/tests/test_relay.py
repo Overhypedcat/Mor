@@ -118,7 +118,7 @@ class FilterTests(unittest.TestCase):
         tracker.playing = relay.Playing(Song("a", "A", "x"), song, None, 0, "v1", round=0)
         filt.push(np.zeros((2, HOP), np.float32))
         learned = list(filt.cancellers)
-        tracker.playing = tracker.playing.moved_to(5)  # the same song a few samples on: they keep going
+        tracker.playing = tracker.playing.moved_to(5, 0)  # the same song a few samples on: they keep going
         filt.push(np.zeros((2, HOP), np.float32))
         self.assertEqual(filt.cancellers, learned)
         tracker.playing = relay.Playing(Song("a", "A", "x"), song, None, 5, "v1", round=1)  # a retry
@@ -347,6 +347,87 @@ class TrackerTests(unittest.TestCase):
         self.step(relay.CHECK_S)
         self.assertEqual(self.tracker.playing.offset, 10 * RATE)
         self.assertEqual(self.tracker.misses, 0)
+
+    def test_the_songs_speed_is_learned_from_where_it_is_found(self):
+        for t in (0, 4):  # (two places, 4 s apart: too few to tell)
+            self.tracker._follow_speed(t * RATE, t * RATE * (1 + 2e-4) + 50)
+        self.assertEqual(self.tracker.rate, 0.0)
+        for t in (8, 12):
+            self.tracker._follow_speed(t * RATE, t * RATE * (1 + 2e-4) + 50)
+        self.assertAlmostEqual(self.tracker.rate, 2e-4, delta=1e-6)
+        self.tracker.places = []
+        for t in (0, 4, 8, 12):  # (never more than the streamer's clocks can be off)
+            self.tracker._follow_speed(t * RATE, t * RATE * 1.01)
+        self.assertEqual(self.tracker.rate, relay.follow.MAX_RATE)
+
+    def test_the_place_expected_runs_at_the_songs_speed(self):
+        self.hear(10, 9)
+        self.step(0)
+        playing = self.tracker.playing
+        self.tracker.rate = 1e-3  # 300 samples on over the next 6 s: past WAVER if it weren't expected
+        self.assertEqual(round(playing.at(playing.anchor + 6 * RATE, self.tracker.rate)),
+                         round(playing.at(playing.anchor + 6 * RATE)) + 288)
+        self.assertEqual(self.tracker.playing.rate, 0.0)  # (its own speed: what it was found with)
+
+    def test_a_copy_that_takes_nothing_out_is_changed(self):
+        self.hear(10, 9)
+        self.step(0)
+        self.assertEqual(self.tracker.playing.video_id, "right")
+        for second in range(relay.POOR_S + relay.CHECK_S + 1):  # the tab: hardly anything turned down, each second
+            self.now += 1
+            self.tracker.removal(0.5, 0)
+        self.hear(19, relay.FOLLOW_S)
+        self.tracker.next_at = self.now
+        self.tracker.look()
+        self.assertIsNone(self.tracker.playing)
+        self.assertEqual(self.tracker.poor, {("k", "right")})
+        self.assertTrue(self.problems[-1].startswith("Song not removed | YouTube's copy of Artist - Song doesn't "
+                                                     "match the version playing, trying another"))
+        self.assertEqual(self.tracker.retry[0], self.recognized)  # the other copies next, without asking Shazam
+        self.assertEqual(list(self.tracker._copies(self.recognized)), ["wrong"])
+
+    def test_a_copy_that_takes_the_song_out_stays(self):
+        self.hear(10, 9)
+        self.step(0)
+        for second in range(relay.POOR_S + relay.CHECK_S + 1):
+            self.now += 1
+            self.tracker.removal(0.5 if second % 5 else 12.0, 0)  # (a voice over it most of the time)
+        self.hear(19, relay.FOLLOW_S)
+        self.tracker.next_at = self.now
+        self.tracker.look()
+        self.assertEqual(self.tracker.playing.video_id, "right")
+        self.assertEqual(self.tracker.poor, set())
+
+    def test_a_song_quiet_under_talking_keeps_its_copy_while_it_is_found_in_step(self):
+        self.hear(10, 9)
+        self.step(0)
+        for second in range(relay.POOR_S + relay.CHECK_S + 1):  # hardly any of the whole sound comes out...
+            self.now += 1
+            self.tracker.removal(0.3, 2 if second == 9 else 0)  # ...but the song was found in step with its copy
+        self.hear(19, relay.FOLLOW_S)
+        self.tracker.next_at = self.now
+        self.tracker.look()
+        self.assertEqual(self.tracker.playing.video_id, "right")
+        self.assertEqual(self.tracker.poor, set())
+
+    def test_a_copy_is_never_judged_without_word_of_its_step(self):
+        self.hear(10, 9)
+        self.step(0)
+        for second in range(relay.POOR_S + relay.CHECK_S + 1):
+            self.now += 1
+            self.tracker.removal(0.3)  # (not told whether it was found in step)
+        self.hear(19, relay.FOLLOW_S)
+        self.tracker.next_at = self.now
+        self.tracker.look()
+        self.assertEqual(self.tracker.poor, set())
+
+    def test_every_copy_tried_and_none_took_it_out_is_said(self):
+        self.tracker.poor = {("k", "right"), ("k", "wrong")}
+        self.hear(10, 9)
+        self.step(0)
+        self.assertIsNone(self.tracker.playing)
+        self.assertEqual(self.problems[-1], "Song not removed | YouTube's copies of Artist - Song don't match the "
+                                            "version playing")
 
     def test_asks_shazam_only_when_the_song_isnt_anywhere_in_its_copy(self):
         asked = []
@@ -768,9 +849,10 @@ class TrackerTests(unittest.TestCase):
                     tracker.look()
             if self.now >= 40:
                 self.assertGreaterEqual(self.tracker.budget.left, 1 - 1e-6)
-        # each tab's first clip at once (the two there are), then a clip each 20 s, theirs in turn
+        # the first tab's first clip at once (the budget is full), the second's in its turn 20 s on (2026-12-07: not
+        # at once, which spent the spare request on every channel opened), then a clip each 20 s, in turn
         self.assertEqual(mine[:4], [0, 40, 80, 120])
-        self.assertEqual(theirs[:4], [0, 60, 100, 140])
+        self.assertEqual(theirs[:4], [20, 60, 100, 140])
         for asked in (mine, theirs):
             self.assertEqual({round(b - a) for a, b in zip(asked[1:], asked[2:])}, {2 * relay.BUDGET_EVERY_S})
 
@@ -782,14 +864,19 @@ class TrackerTests(unittest.TestCase):
         self.tracker.look()
         other.look()
         budget = self.tracker.budget
-        self.step(relay.BUDGET_EVERY_S)  # mine is due and first in line...
-        other.look()  # ...the other's due too, behind it
-        self.assertEqual(list(budget.turns), [self.tracker, other])
-        self.tracker._set(None)  # (as when a song heard before is found and taken out, then over)
+        # a second tab's (or channel's) first clip waits its turn too, as any routine one (user's choice, 2026-12-07)
         self.assertEqual(list(budget.turns), [other])
-        self.tracker.look()  # its first clip again (one request does), then in line behind the other
-        self.step(relay.BUDGET_EVERY_S)
+        self.step(relay.BUDGET_EVERY_S)  # mine is due, behind the other
         self.assertEqual(list(budget.turns), [other, self.tracker])
+        other.look()  # the other's turn: it asks, and leaves the line
+        self.assertEqual(list(budget.turns), [self.tracker])
+        self.tracker._set(None)  # (as when a song heard before is found and taken out, then over)
+        self.assertEqual(list(budget.turns), [])
+        self.tracker.look()  # the first clip after a song needs one request, then in line again
+        self.step(relay.BUDGET_EVERY_S)
+        other.next_at = self.now
+        other.look()
+        self.assertEqual(list(budget.turns), [self.tracker, other])
         other.shazam_after = self.now + 60  # Shazam refuses the other: it isn't waited for
         other.next_at = self.now
         other.look()

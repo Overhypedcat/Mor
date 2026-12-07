@@ -206,6 +206,20 @@ test("without the same size, the closest count of pixels is the closest quality"
   assert.strictEqual(MorHls.closestVariant(variants, target).url, "https://b/720p.m3u8");
 });
 
+test("of two copies of the same quality, the one in the player's own video codec is taken", () => {
+  const variants = MorHls.parseMaster("#EXTM3U\n"
+    + '#EXT-X-STREAM-INF:RESOLUTION=2560x1440,FRAME-RATE=60.000,CODECS="avc1.64002A,mp4a.40.2"\nhttps://b/1440-avc.m3u8\n'
+    + '#EXT-X-STREAM-INF:RESOLUTION=2560x1440,FRAME-RATE=60.000,CODECS="hvc1.2.4.L150,mp4a.40.2"\nhttps://b/1440-hevc.m3u8\n');
+  const hevc = MorHls.parseMaster(
+    '#EXT-X-STREAM-INF:RESOLUTION=2560x1440,FRAME-RATE=60,CODECS="hev1.2.4.L150,mp4a.40.2"\nhttps://a/1440.m3u8\n')[0];
+  assert.strictEqual(MorHls.closestVariant(variants, hevc).url, "https://b/1440-hevc.m3u8");
+  const avc = MorHls.parseMaster(
+    '#EXT-X-STREAM-INF:RESOLUTION=2560x1440,FRAME-RATE=60,CODECS="avc1.64002A,mp4a.40.2"\nhttps://a/1440.m3u8\n')[0];
+  assert.strictEqual(MorHls.closestVariant(variants, avc).url, "https://b/1440-avc.m3u8");
+  // (no copy in its codec: the same quality in another is still better than none)
+  assert.strictEqual(MorHls.closestVariant(variants.slice(0, 1), hevc).url, "https://b/1440-avc.m3u8");
+});
+
 test("sound only matches sound only", () => {
   const variants = MorHls.parseMaster("#EXTM3U\n"
     + "#EXT-X-STREAM-INF:RESOLUTION=640x360\nhttps://b/360p.m3u8\n"

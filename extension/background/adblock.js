@@ -417,6 +417,9 @@ const MorAdblock = (() => {
       // an ad playing on screen: {channel, end, newest, lastAd, at} (stream times of its end, the newest segment and
       // the end of the last ad segment the player was given; at: when)
       this.cover = null;
+      // the stream on screen standing still on an ad cut out that no ad-free copy was found for (searches still
+      // go on): {channel, end, newest, at}, covered as an ad is, its time counted by the clock (the picture waits)
+      this.hold = null;
       this.bannerSession = null;
       this.problems = new Map(); // kind -> {detail, at}
       this.breaks = 0; // ad breaks blocked in the stream watched
@@ -493,10 +496,27 @@ const MorAdblock = (() => {
 
     // The cover for an ad that plays: {endsInMs (how much ad is left past the newest segment; null when its end
     // can't be told), at (when that was so)}, or null.
+    // While the stream stands still on an ad cut out with no copy found: the same, with held true.
     coverStatus() {
-      if (!this.cover) return null;
-      const { channel, end, newest, at } = this.cover;
-      return { channel, endsInMs: end === H.UNKNOWN_TIME || newest === H.UNKNOWN_TIME ? null : end - newest, at };
+      const cover = this.cover || this.hold;
+      if (!cover) return null;
+      const { channel, end, newest, at } = cover;
+      return { channel, endsInMs: end === H.UNKNOWN_TIME || newest === H.UNKNOWN_TIME ? null : end - newest, at,
+        held: !this.cover };
+    }
+
+    // Each poll the stream on screen stands still on its ad (held: the ad cut out, no copy): once a search came
+    // back without a copy, it's covered with the time to the ad's end, until a copy plays or the ad is over.
+    followHold(session, playlist, body, held, waiting, now) {
+      const before = this.hold;
+      if (!held) this.hold = null;
+      else if (!waiting || this.hold) {
+        const { end, newest } = H.adTimes(playlist, body);
+        this.hold = { channel: session.channel, end, newest, at: now };
+      }
+      if (this.hold && !before) this.log("Covering the stream while it waits on the ad, no ad-free copy found");
+      if (before && !this.hold) this.log("Waiting cover off");
+      if (before || this.hold) this.changed();
     }
 
     // The player gets no more of the ad (a copy plays in its place, or the ad is held back): the cover ends with the
@@ -565,6 +585,7 @@ const MorAdblock = (() => {
 
     breakOver() {
       this.banner = null;
+      this.hold = null;
       this.bannerSession = null;
       if (this.adPlayed) {
         this.adPlayed = false; // (an ad of it played: not a break blocked, and the hub goes on saying so)
@@ -736,6 +757,7 @@ const MorAdblock = (() => {
       this.activity = WATCHING;
       this.banner = null;
       this.cover = null;
+      this.hold = null;
       this.adPlayed = false; // (a break left before its end isn't this stream's)
       this.problems.clear();
       this.breaks = 0;
@@ -821,6 +843,7 @@ const MorAdblock = (() => {
           }
           if (loud) this.blocking(label, session);
           if (loud) this.endCoverAtGiven();
+          if (loud && this.hold) this.followHold(session, playlist, body, false, false, now);
           this.say(session, `Serving ${backup.playerType} ${backup.resolution} instead`, `${searchNote} on ${session.channel}`);
           session.copyServed = true; // (the player starts again when the break is over: restartPlayer)
           return stitcher.process(H.parseMedia(backup.playlist, backup.url), backup.playlist, `backup:${backup.playerType}`);
@@ -837,6 +860,7 @@ const MorAdblock = (() => {
             this.endCoverAtGiven();
           }
           if (loud) this.blocking(qualityLabel(null), session, CUT_WAITING);
+          if (loud) this.followHold(session, playlist, body, true, waiting, now);
           // (no search running: the hub says why the picture waits, until a copy is found or the break ends)
           if (loud && !waiting) this.report("backups", why);
           this.say(session, waiting ? "Looking for an ad-free stream, holding the ad back"
@@ -852,6 +876,7 @@ const MorAdblock = (() => {
             : "an ad-free stream is still being looked for, and Twitch's player had nothing else to play";
         }
         quality.adPlayed = true;
+        if (loud && this.hold) this.followHold(session, playlist, body, false, false, now);
         if (loud) session.copyServed = true;
         if (loud) this.adGotThrough(session, why);
         if (loud) this.followCover(session, playlist, body, true, now);
@@ -863,6 +888,7 @@ const MorAdblock = (() => {
       // ends after two clean polls in a row, so a single clean window (between two ads) doesn't end it and start
       // it again moments later.
       if (loud && this.cover) this.followCover(session, playlist, body, false, now);
+      if (loud && this.hold) this.followHold(session, playlist, body, false, false, now);
       if (quality.swappingAds) {
         // Still in this quality's break: stitched on until it's over, so the player's numbering carries on.
         const output = stitcher.process(playlist, body, H.NATIVE);
@@ -925,6 +951,7 @@ const MorAdblock = (() => {
       this.restarts.push(now);
       this.stopRestartRetry();
       this.log(`Starting Twitch's player again on ${session.channel}, so its sound is in step after the break`);
+      this.hold = null;
       if (this.cover) { // (it starts live, past the ad)
         this.cover = null;
         this.log("Ad cover off: the player starts again past the ad");

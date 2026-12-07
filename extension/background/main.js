@@ -8,8 +8,13 @@
 
 const HELPER = "mor_helper";
 const IDLE_MS = 30000; // nothing needed the helper this long: it's let go
+const TUNNEL_KEPT_MS = 60000; // the tunnel stays up this long after the last tab using it left (the next channel's
+// stream finds it up: no new connection to wait for)
+const NOTHING_LOCKED_MS = 5 * 60000; // a channel the VPN offered nothing more on isn't asked again for this long
+const UNLOCK_FAILED_MS = 60000; // ...nor one whose ask failed (the stream starts at once meanwhile)
 const UNLOCK_WAIT_MS = 45000; // the longest a stream's start waits for the VPN's answer (servers are tried in turn)
 const TUNNEL_HOSTS = ["*://*.ttvnw.net/*", "*://*.live-video.net/*"];
+const TUNNEL_HOST = /(^|\.)(ttvnw|live-video)\.net$/;
 const DIRECT_HOSTS = new Set(["usher.ttvnw.net"]); // the playlist Twitch gives Firefox is compared, never tunneled
 
 // the music filter is on for every channel but those switched off (kept as a list of logins)
@@ -17,6 +22,10 @@ const settings = { filterOn: [], unlock: true, adblock: true }; // the music fil
 const tabs = new Map(); // tabId -> {port, channel, hevc, sid, filter: {...}, audio, unlock: {...}}
 const sids = new Map(); // music filter session -> tabId
 const vpnTabs = new Map(); // tabId -> {channel, port (socks), server, extra}
+const tunnelAsks = new Map(); // address -> how many of Mor's own asks for a tunneled tab's ad-free copies are on it
+const unlockMemo = new Map(); // channel -> {until, unlock (what the tab is told)}: an answer that needs no new ask
+let tunnelStopTimer = null;
+let tunnelKeptUntil = 0;
 // the live playlists of Twitch's players: the ad blocker's to read and rewrite
 const PLAYLIST_URLS = ["*://*.ttvnw.net/*.m3u8*", "*://*.live-video.net/*.m3u8*"];
 const AD_REQUEST_MS = 4000; // how long one of the ad blocker's own asks may take
@@ -76,6 +85,8 @@ const helper = {
   port: null,
   error: null, // why it isn't connected, as the hub shows it
   hello: null, // what it said it has
+  known: null, // {tunnel, servers} as the last helper said: kept after it is let go, so a stream that can't be
+  // unlocked (no servers) doesn't wait for the helper to start and say so again
   lastVersion: null, // the version the last helper said it was
   lastError: null, // the latest thing it said went wrong (shown for LAST_ERROR_KEPT_MS, then gone by itself)
   lastErrorAt: 0,
@@ -138,7 +149,8 @@ const helper = {
   },
 
   needed() {
-    return this.hubOpen > 0 || sids.size > 0 || vpnTabs.size > 0 || this.waiting.size > 0;
+    return this.hubOpen > 0 || sids.size > 0 || vpnTabs.size > 0 || this.waiting.size > 0
+      || Date.now() < tunnelKeptUntil;
   },
 
   touch() {
@@ -221,6 +233,9 @@ function onHelperMessage(message) {
     case "hello":
       helper.hello = message;
       helper.lastVersion = message.version; // (kept after the helper is let go)
+      // (only the servers: a missing tunnel program is checked by a helper that runs, as Install Mor.cmd may have
+      // put it back meanwhile)
+      helper.known = { servers: message.servers || [] };
       break;
     case "status": {
       const tab = tabs.get(sids.get(message.sid));
@@ -250,6 +265,8 @@ function onHelperMessage(message) {
     case "servers":
       helper.servers = message;
       if (helper.hello) helper.hello.servers = message.servers;
+      if (helper.known) helper.known.servers = message.servers || [];
+      unlockMemo.clear(); // (another server may offer what this one didn't)
       for (const resolve of helper.serverWaiters.splice(0)) resolve(message);
       break;
     case "tunnel":
@@ -293,6 +310,9 @@ function songName(playing) {
 }
 
 function onHelperGone(wasUp) {
+  clearTimeout(tunnelStopTimer); // (the tunnel went with it)
+  tunnelStopTimer = null;
+  tunnelKeptUntil = 0;
   // a filter mid-song keeps the sound going unfiltered: its tab is told; when the helper had been running (it
   // crashed), the filter starts again with a fresh one, once (one that can't start at all isn't tried over and over)
   for (const [tabId, tab] of tabs) {
@@ -368,6 +388,14 @@ function onTabMessage(tabId, tab, message) {
       if (tab.sid === message.sid && helper.port) {
         const bytes = new Uint8Array(message.samples.buffer, message.samples.byteOffset, message.samples.byteLength);
         helper.post({ type: "heard", sid: message.sid, data: Mor.toBase64(bytes) });
+      }
+      break;
+    case "removal":
+      if (tab.sid === message.sid && helper.port && Number.isFinite(message.removed)) {
+        helper.post({ type: "removal", sid: message.sid, removed: message.removed,
+          clear: Number.isFinite(message.clear) ? message.clear : null,
+          rate: Number.isFinite(message.rate) ? message.rate : null,
+          gap: Number.isFinite(message.gap) ? message.gap : null });
       }
       break;
     case "broken":
@@ -460,7 +488,25 @@ browser.tabs.onRemoved.addListener((tabId) => {
 
 function leaveTunnel(tabId) {
   if (!vpnTabs.delete(tabId)) return;
+  if (vpnTabs.size > 0) return;
+  // (kept up a minute: switching channels, the next stream's ask finds it up)
+  clearTimeout(tunnelStopTimer);
+  tunnelKeptUntil = Date.now() + TUNNEL_KEPT_MS;
+  tunnelStopTimer = setTimeout(stopTunnel, TUNNEL_KEPT_MS);
+}
+
+function stopTunnel() {
+  clearTimeout(tunnelStopTimer);
+  tunnelStopTimer = null;
+  tunnelKeptUntil = 0;
   if (vpnTabs.size === 0 && helper.port) helper.post({ type: "tunnel-stop" });
+}
+
+function joinTunnel(tabId, entry) {
+  clearTimeout(tunnelStopTimer);
+  tunnelStopTimer = null;
+  tunnelKeptUntil = 0;
+  vpnTabs.set(tabId, entry);
 }
 
 async function twitchToken(cookieStoreId) {
@@ -478,10 +524,11 @@ function unlockBlocker(tab, token) {
   if (!settings.unlock) return "off";
   if (tab && tab.hevc === false) return "No HEVC | This Firefox can't play HEVC, which 1440p streams are sent in";
   if (!token) return "Not logged in | Log in to Twitch in Firefox to unlock 1440p";
+  const known = helper.hello || helper.known;
   if (helper.hello && !helper.hello.tunnel) {
     return "Tunnel missing | The tunnel program is missing, run Install Mor.cmd again";
   }
-  if (helper.hello && helper.hello.servers.length === 0) return "No VPN servers | Add a VPN server to unlock 1440p";
+  if (known && known.servers.length === 0) return "No VPN servers | Add a VPN server to unlock 1440p";
   return null;
 }
 
@@ -506,7 +553,9 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
   const channel = Mor.usherChannel(details.url);
   if (channel && !settings.unlock) leaveTunnel(details.tabId);
   // (decided once for this stream: the rest pass)
-  const unlock = Boolean(channel) && settings.unlock && decided.get(details.tabId) !== channel;
+  // (not for previews: the front page's carousel and the players that play on hover show no 1440p)
+  const unlock = Boolean(channel) && settings.unlock && !MorAdblock.isPreview(details.url)
+    && decided.get(details.tabId) !== channel;
   const ads = settings.adblock && MorAdblock.isMasterPlaylist(details.url);
   if (!unlock && !ads) return {};
   if (unlock) decided.set(details.tabId, channel);
@@ -573,43 +622,71 @@ function noteUnlock(tabId, unlock) {
 // Twitch's own playlist is in: the tunnel's when it offers more, else null (Twitch's goes through untouched).
 function decideUnlock(details, channel) {
   const tabId = details.tabId;
+  const memo = unlockMemo.get(channel);
+  if (memo && Date.now() < memo.until) {
+    // (answered a little while ago: the stream starts at once, as it did then)
+    return async () => {
+      leaveTunnel(tabId);
+      noteUnlock(tabId, memo.unlock);
+      return null;
+    };
+  }
+  unlockMemo.delete(channel);
   const asked = (async () => {
     const token = await twitchToken(details.cookieStoreId);
     const blocker = unlockBlocker(tabs.get(tabId), token);
-    if (blocker) return { error: blocker === "off" ? null : blocker };
+    if (blocker) return { error: blocker === "off" ? null : blocker, local: true };
     noteUnlock(tabId, { via: false, checking: true });
-    return helper.ask({ type: "unlock", channel, token }, UNLOCK_WAIT_MS);
+    // (inUse: another tab's video goes through the tunnel, so a failed ask mustn't stop it or move it elsewhere;
+    // adblock: the ask's token as the popout player's, which Twitch gives fewer ads, as the page's own)
+    return helper.ask({ type: "unlock", channel, token, inUse: [...vpnTabs.keys()].some((id) => id !== tabId),
+      adblock: settings.adblock }, UNLOCK_WAIT_MS);
   })();
   return async (direct) => {
     const reply = await asked;
     const directQualities = Mor.qualities(direct);
     if (!reply.master) {
       leaveTunnel(tabId);
-      noteUnlock(tabId, { via: false, error: reply.error || null });
+      const unlock = { via: false, error: reply.error || null };
+      noteUnlock(tabId, unlock);
+      // (a reason of the browser's own, such as no login, is checked afresh each time: it costs nothing)
+      // (nor a rejected login: logging in again and reloading tries again at once)
+      if (reply.error && !reply.local && !reply.error.startsWith("Login rejected")) {
+        unlockMemo.set(channel, { until: Date.now() + UNLOCK_FAILED_MS, unlock });
+      }
       return null;
     }
     const unlocked = Mor.qualities(reply.master);
     if (!Mor.needsVpn("best", directQualities, unlocked)) {
       leaveTunnel(tabId);
-      noteUnlock(tabId, { via: false, nothingLocked: true, direct: directQualities, unlocked });
+      const unlock = { via: false, nothingLocked: true, direct: directQualities, unlocked };
+      noteUnlock(tabId, unlock);
+      unlockMemo.set(channel, { until: Date.now() + NOTHING_LOCKED_MS, unlock });
       return null;
     }
     for (const entry of vpnTabs.values()) entry.port = reply.port; // one tunnel: every tab follows it
     const extra = Mor.unlockedOnly(directQualities, unlocked);
-    vpnTabs.set(tabId, { channel, port: reply.port, server: reply.server, extra });
+    joinTunnel(tabId, { channel, port: reply.port, server: reply.server, extra });
     noteUnlock(tabId, { via: true, server: reply.server, extra });
     return reply.master;
   };
 }
 
 browser.proxy.onRequest.addListener((details) => {
+  if (details.tabId < 0) {
+    // Mor's own asks for a tunneled tab's ad-free copies go the way its video does: the same country's stream,
+    // in the same qualities and codec (a copy asked directly has no 1440p, and is H.264 where the player has HEVC)
+    const through = tunnelAsks.has(details.url) && [...vpnTabs.values()].find((entry) => entry.port);
+    return through ? { type: "socks", host: "127.0.0.1", port: through.port, proxyDNS: true } : { type: "direct" };
+  }
   const entry = vpnTabs.get(details.tabId);
   if (!entry || !entry.port) return { type: "direct" };
   let host;
   try { host = new URL(details.url).hostname; } catch (error) { return { type: "direct" }; }
-  if (DIRECT_HOSTS.has(host)) return { type: "direct" };
+  // (the page's own requests: only its video, never its GQL asks or Twitch's list of qualities)
+  if (DIRECT_HOSTS.has(host) || !TUNNEL_HOST.test(host)) return { type: "direct" };
   return { type: "socks", host: "127.0.0.1", port: entry.port, proxyDNS: true };
-}, { urls: TUNNEL_HOSTS });
+}, { urls: [...TUNNEL_HOSTS, "https://gql.twitch.tv/*"] });
 
 browser.proxy.onError.addListener((error) => {
   for (const [tabId] of vpnTabs) {
@@ -814,7 +891,7 @@ function restartAnswered(tabId, ok, why, how) {
 function blockerFor(tabId) {
   let blocker = blockers.get(tabId);
   if (!blocker) {
-    blocker = new MorAdblock.Blocker({ http: adHttp, log: (text) => noteAds(tabId, text),
+    blocker = new MorAdblock.Blocker({ http: adHttpFor(tabId), log: (text) => noteAds(tabId, text),
       changed: () => tellAds(tabId), detailed: () => adLogDetailed, restart: () => restartPlayer(tabId, blocker),
       pageHeaders: () => gqlHeaders.get(tabId) || {} });
     blockers.set(tabId, blocker);
@@ -864,6 +941,37 @@ const adHttp = {
   get(url, signal) { return this.request(url, { method: "GET" }, signal); },
   post(url, headers, body, signal) { return this.request(url, { method: "POST", headers, body }, signal); },
 };
+
+// The same for one tab: while its video goes through the tunnel, its ad-free copies' playlists and their tokens go
+// through it too (proxy above). Each such ask is marked by its own address: a token ask's carries a number of its
+// own (Twitch's GQL ignores it), so another tab's ask to the same address at the same moment goes direct; the same
+// playlist asked twice is counted, so the first answer doesn't send the second direct.
+let tunnelAskNumber = 0;
+function adHttpFor(tabId) {
+  const through = async (url, ask) => {
+    tunnelAsks.set(url, (tunnelAsks.get(url) || 0) + 1);
+    try {
+      return await ask(url);
+    } finally {
+      const left = tunnelAsks.get(url) - 1;
+      if (left > 0) tunnelAsks.set(url, left);
+      else tunnelAsks.delete(url);
+    }
+  };
+  return {
+    get(url, signal) {
+      if (!vpnTabs.has(tabId) || !/\.(ttvnw|live-video)\.net\//.test(url)) return adHttp.get(url, signal);
+      return through(url, (marked) => adHttp.get(marked, signal));
+    },
+    // (its token too: a token asked from one address and used from another may not be taken)
+    post(url, headers, body, signal) {
+      if (!vpnTabs.has(tabId)) return adHttp.post(url, headers, body, signal);
+      tunnelAskNumber += 1;
+      const marked = `${url}${url.includes("?") ? "&" : "?"}mor=${tunnelAskNumber}`;
+      return through(marked, (address) => adHttp.post(address, headers, body, signal));
+    },
+  };
+}
 
 // Whether the stream a tab is playing now is numbered apart from Twitch's own (after a blocked break), or about to
 // be (an ad in it, an ad-free stream being looked for): switched off there, its player would see its numbers jump.
@@ -1049,12 +1157,14 @@ browser.runtime.onMessage.addListener((message, sender) => {
     }
     case "toggle-unlock":
       settings.unlock = !settings.unlock;
+      unlockMemo.clear();
       return saveSettings().then(() => {
         // like a quality pick: the stream starts again, through the tunnel or past it
         if (settings.unlock) reloadChannelTabs((tabId) => tabId === hubTabId(message.tabId));
         else {
           const through = [...vpnTabs.keys()];
           for (const tabId of through) leaveTunnel(tabId);
+          stopTunnel(); // (switched off: not kept up for a next channel)
           reloadChannelTabs((tabId) => through.includes(tabId));
         }
         return hubState(message.tabId);

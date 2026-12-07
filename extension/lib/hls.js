@@ -329,9 +329,14 @@ const MorHls = (() => {
   }
 
   // The variant that best matches the quality the player is on: same size and frame rate, then same size, then
-  // the closest count of pixels.
+  // the closest count of pixels; at each, one in the player's own video codec first (an H.264 copy handed to a
+  // player on HEVC, or the other way round, can make it stall).
   function closestVariant(variants, target) {
     if (target.resolution == null) return variants.find((v) => v.resolution == null) || null;
+    const family = videoCodec(target.codecs);
+    const better = (variant, held) => held == null
+      || (family != null && videoCodec(variant.codecs) === family && videoCodec(held.codecs) !== family);
+    let exact = null;
     let sameResolution = null;
     let closest = null;
     let closestDifference = Infinity;
@@ -339,16 +344,31 @@ const MorHls = (() => {
     for (const variant of variants) {
       if (variant.resolution == null) continue;
       if (variant.resolution === target.resolution) {
-        if (equalFrameRate(variant.frameRate, target.frameRate)) return variant;
-        if (sameResolution == null) sameResolution = variant;
+        if (equalFrameRate(variant.frameRate, target.frameRate)) {
+          if (better(variant, exact)) exact = variant;
+        } else if (better(variant, sameResolution)) {
+          sameResolution = variant;
+        }
       }
       const difference = Math.abs(area(variant) - targetArea);
-      if (difference < closestDifference) {
+      if (difference < closestDifference || (difference === closestDifference && better(variant, closest))) {
         closestDifference = difference;
         closest = variant;
       }
     }
-    return sameResolution != null ? sameResolution : closest;
+    return exact || sameResolution || closest;
+  }
+
+  // A variant's video codec family ("avc1", "hvc1", "av01"), from its CODECS, or null.
+  function videoCodec(codecs) {
+    if (!codecs) return null;
+    for (const codec of codecs.split(",")) {
+      const name = codec.trim().split(".")[0].toLowerCase();
+      if (name === "avc1" || name === "avc3") return "avc1";
+      if (name === "hvc1" || name === "hev1") return "hvc1";
+      if (name === "av01") return "av01";
+    }
+    return null;
   }
 
   // the stitcher

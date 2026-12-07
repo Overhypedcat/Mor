@@ -1,7 +1,9 @@
 // The music filter's subtraction, in the tab: the stream's sound in, the same with the song taken out.
 //
-// Canceller and Filter are line-for-line ports of helper/mor_helper/musicfilter/canceller.py and relay.Filter (the
-// Python ones are the reference: tests/filter.test.js checks this port against them sample for sample). The helper
+// Canceller, Follower and Filter are line-for-line ports of helper/mor_helper/musicfilter/canceller.py, follow.py and
+// relay.Filter (the Python ones are the reference: tests/filter.test.js checks this port against them sample for
+// sample). The Follower keeps the song's copy in step with the stream to a fraction of a sample, at the stream's own
+// speed (the streamer's PC plays the song by one clock and sends the stream by another). The helper
 // works out which song plays and where (relay.Tracker) from the sound this sends it, and sends back the song's
 // clean copy and each new place; until it knows, the sound goes through as it is.
 //
@@ -22,7 +24,24 @@ const LEARN_FLOOR = 0.05;
 const SHARE_GAIN = 4.0;
 const LEARN_VOLUME = 0.3;
 const SETTLE = 0.002;
+const LEAK_SECONDS = 0.3;
+const LEAK_RISE_SECONDS = 2.0;
+const STEP_SECONDS = 0.1;
+const CHANCE = 2.0;
+const OVERSUBTRACT = 3.0;
 const BINS = SIZE / 2 + 1;
+// follow.py
+const HALF = 16;
+const PHASES = 512;
+const BLOCK = 4;
+const MAX_GAP = 64;
+const KP = 0.4;
+const KI = 0.05;
+const MAX_RATE = 1e-3;
+const SURE = 0.25;
+const LOW_BIN = 5;
+const HIGH_BIN = 700;
+const REMOVAL_SLICES = Math.round(RATE / HOP); // slices of a song taken out per removal told (about a second)
 const JUMP = HOP; // the song's place moving by more than this: the cancellers start over there (keeping the shape)
 const HEARD_BATCH = 4096; // mono samples per message to the helper
 const QUEUE = 8192; // room for filtered sound waiting to play: a few HOPs is all it ever holds
@@ -124,6 +143,10 @@ class Canceller {
     this.share = new Float64Array(BINS);
     this.sr = new Float64Array(BINS); this.si = new Float64Array(BINS);
     this.heard = new Float64Array(BINS);
+    this.leakKeep = Math.exp(-HOP / (rate * LEAK_SECONDS));
+    this.stepKeep = Math.exp(-HOP / (rate * STEP_SECONDS));
+    this.leakRise = Math.exp(Math.log(1.5) * HOP / (rate * LEAK_RISE_SECONDS));
+    this.hasParts = false; // the latest slice took a song out: Yr/Yi, the newest song frame and share are its
     this.reset();
   }
 
@@ -135,6 +158,13 @@ class Canceller {
     this.songPower = 0.0;
     this.frames = 0;
     this.fresh = true;
+    this.leftPower = new Float64Array(BINS);
+    this.musicPower = new Float64Array(BINS);
+    this.leak = new Float64Array(BINS).fill(1);
+    this.inStepRe = new Float64Array(BINS);
+    this.inStepIm = new Float64Array(BINS);
+    this.songNow = new Float64Array(BINS);
+    this.leftNow = new Float64Array(BINS);
     this.restart();
   }
 
@@ -157,6 +187,7 @@ class Canceller {
     FFT.rfft(this.frame, this.Yr, this.Yi);
     if (song === null) {
       this.Er.set(this.Yr); this.Ei.set(this.Yi);
+      this.hasParts = false;
     } else {
       for (let i = 0; i < SIZE; i++) this.frame[i] = Math.fround(this.song[i] * WINDOW[i]);
       FFT.rfft(this.frame, this.Xr, this.Xi);
@@ -248,15 +279,157 @@ class Canceller {
       for (let i = 0; i < shapeRe.length; i++) { shapeRe[i] *= f; shapeIm[i] *= f; }
       this.num *= f; this.den *= f * f; this.volume /= f;
     }
-    // what's left of the song, turned down where it still outweighs the rest
+    this.hasParts = true;
+    this._leftoverGain(vol, this.volume >= QUIET_VOLUME);
+  }
+
+  // What's left of each frequency, turned down as far as the song is measured to leak there (canceller.py).
+  _leftoverGain(vol, heard) {
+    const { Er, Ei, sr, si, leak, leftPower, musicPower, inStepRe, inStepIm, songNow, leftNow } = this;
+    const lk = this.leakKeep, sk = this.stepKeep;
     for (let k = 0; k < BINS; k++) {
       const mr = vol * sr[k], mi = vol * si[k];
-      const music = mr * mr + mi * mi;
       const left = Er[k] * Er[k] + Ei[k] * Ei[k];
-      const ratio = music / (left + music + 1e-12);
-      const keep = Math.min(Math.max(1 - ratio, LEFTOVER_FLOOR), 1);
+      const song = mr * mr + mi * mi;
+      inStepRe[k] = sk * inStepRe[k] + (1 - sk) * (Er[k] * mr + Ei[k] * mi);
+      inStepIm[k] = sk * inStepIm[k] + (1 - sk) * (Ei[k] * mr - Er[k] * mi);
+      songNow[k] = sk * songNow[k] + (1 - sk) * song;
+      leftNow[k] = sk * leftNow[k] + (1 - sk) * left;
+      if (heard) {
+        leftPower[k] = lk * leftPower[k] + (1 - lk) * left;
+        musicPower[k] = lk * musicPower[k] + (1 - lk) * song;
+        const ratio = leftPower[k] / (musicPower[k] + 1e-30);
+        leak[k] = Math.min(Math.min(ratio, leak[k] * this.leakRise), 1.0);
+      }
+      const chance = leftNow[k] * songNow[k] * (1 - sk) / (1 + sk);
+      const step = inStepRe[k] * inStepRe[k] + inStepIm[k] * inStepIm[k];
+      const inStep = Math.max(step - CHANCE * chance, 0.0) / (songNow[k] * songNow[k] + 1e-30);
+      const measured = Math.min(Math.max(OVERSUBTRACT * leak[k], inStep), 1.0);
+      const keep = Math.min(Math.max(1 - measured * song / (left + 1e-30), LEFTOVER_FLOOR), 1);
       Er[k] *= keep; Ei[k] *= keep;
     }
+  }
+}
+
+// The interpolator's taps (follow.py _table): TAPS[phase * 2 * HALF + j] weighs copy sample i - HALF + 1 + j for a
+// read at i + phase / PHASES (a Blackman-windowed sinc, each phase's taps summing to 1).
+const SINC = (() => {
+  const width = 2 * HALF;
+  const taps = new Float64Array(PHASES * width);
+  for (let p = 0; p < PHASES; p++) {
+    const f = p / PHASES;
+    let total = 0;
+    for (let j = 0; j < width; j++) {
+      const x = (j - HALF + 1) - f;
+      const window = 0.42 + 0.5 * Math.cos(Math.PI * x / HALF) + 0.08 * Math.cos(2 * Math.PI * x / HALF);
+      const sinc = x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x);
+      taps[p * width + j] = sinc * window;
+      total += taps[p * width + j];
+    }
+    for (let j = 0; j < width; j++) taps[p * width + j] /= total;
+  }
+  return taps;
+})();
+
+// length samples of a 16-bit sound read from song position start (fractional) on, each the next 1 + rate on;
+// floats in -1..1, zeros where the song has none.
+function readCopy(sound, start, rate, length) {
+  const out = new Float32Array(length);
+  const width = 2 * HALF, n = sound.length;
+  for (let i = 0; i < length; i++) {
+    const pos = start + (1.0 + rate) * i;
+    let whole = Math.floor(pos);
+    let phase = Math.floor((pos - whole) * PHASES + 0.5);
+    if (phase === PHASES) { whole += 1; phase = 0; }
+    let acc = 0;
+    const base = phase * width;
+    for (let j = 0; j < width; j++) {
+      const at = whole - HALF + 1 + j;
+      if (at >= 0 && at < n) acc += sound[at] * SINC[base + j];
+    }
+    out[i] = acc / 32768.0;
+  }
+  return out;
+}
+
+// Where the song is (pos: the song sample under the next slice's first stream sample) and how fast it goes; every
+// BLOCK slices, how far the stream is from the copy, from the cancellers' spectra, moves both (follow.py).
+class Follower {
+  constructor() {
+    this.pos = 0.0;
+    this.rate = 0.0;
+    this.known = false;
+    this.crossRe = new Float64Array(BINS);
+    this.crossIm = new Float64Array(BINS);
+    this.size = new Float64Array(BINS);
+    this.count = 0;
+    this.gap = null;
+    this.clear = 0; // gaps measured clearly so far: the copy is the song playing (a song under talking too)
+    this.wRe = new Float64Array(BINS);
+    this.wIm = new Float64Array(BINS);
+    this.lags = new Float64Array(SIZE);
+  }
+
+  place(pos, rate = null) {
+    this.pos = pos;
+    if (rate !== null && rate !== undefined && !this.known) this.rate = Math.min(Math.max(rate, -MAX_RATE), MAX_RATE);
+    this.crossRe.fill(0); this.crossIm.fill(0); this.size.fill(0);
+    this.count = 0;
+  }
+
+  slice(left, right, length = HOP) {
+    const out = [readCopy(left, this.pos, this.rate, length), readCopy(right, this.pos, this.rate, length)];
+    this.pos += (1.0 + this.rate) * length;
+    return out;
+  }
+
+  // the cancellers that just took a slice's song out
+  measure(cancellers) {
+    for (const c of cancellers) {
+      const { Yr, Yi, histRe, histIm, share } = c;
+      for (let k = 0; k < BINS; k++) {
+        const xr = histRe[k * TAPS], xi = histIm[k * TAPS]; // (the newest song frame)
+        const w = share[k];
+        this.crossRe[k] += w * (Yr[k] * xr + Yi[k] * xi);
+        this.crossIm[k] += w * (Yi[k] * xr - Yr[k] * xi);
+        this.size[k] += w * Math.sqrt(Yr[k] * Yr[k] + Yi[k] * Yi[k]) * Math.sqrt(xr * xr + xi * xi);
+      }
+    }
+    this.count += 1;
+    if (this.count < BLOCK) return;
+    const gap = this._gap();
+    this.crossRe.fill(0); this.crossIm.fill(0); this.size.fill(0);
+    this.count = 0;
+    this.gap = gap;
+    if (gap === null) return;
+    this.clear += 1;
+    this.pos -= KP * gap;
+    this.rate = Math.min(Math.max(this.rate - KI * gap / (BLOCK * HOP), -MAX_RATE), MAX_RATE);
+    this.known = true;
+  }
+
+  _gap() {
+    const { wRe, wIm, lags } = this;
+    wRe.fill(0); wIm.fill(0);
+    let total = 0;
+    for (let k = LOW_BIN; k < HIGH_BIN; k++) {
+      wRe[k] = this.crossRe[k] / (this.size[k] + 1e-30);
+      wIm[k] = this.crossIm[k] / (this.size[k] + 1e-30);
+      total += Math.sqrt(wRe[k] * wRe[k] + wIm[k] * wIm[k]);
+    }
+    if (total <= 1e-12) return null;
+    FFT.irfft(wRe, wIm, lags);
+    let peak = 0, best = -Infinity;
+    const near = (i) => lags[(i - MAX_GAP + SIZE) % SIZE] * SIZE / 2;
+    for (let i = 0; i <= 2 * MAX_GAP; i++) {
+      const v = near(i);
+      if (v > best) { best = v; peak = i; }
+    }
+    if (best < SURE * total || peak === 0 || peak === 2 * MAX_GAP) return null;
+    const a = near(peak - 1), b = best, c = near(peak + 1);
+    const bend = a - 2 * b + c;
+    const fine = bend < 0 ? 0.5 * (a - c) / bend : 0.0;
+    return peak - MAX_GAP + fine;
   }
 }
 
@@ -266,7 +439,13 @@ class Playing {
     this.seq = seq;
     this.key = info.key; this.title = info.title; this.artist = info.artist;
     this.offset = info.offset; this.round = info.round;
+    this.rate = Number.isFinite(info.rate) ? info.rate : 0; this.anchor = Number.isFinite(info.anchor) ? info.anchor : 0;
     this.left = copy.left; this.right = copy.right;
+  }
+
+  // The song sample (fractional) under stream sample start.
+  at(start) {
+    return start + this.offset + this.rate * (start - this.anchor);
   }
 
   sameSong(other) {
@@ -291,9 +470,12 @@ class Playing {
 // The stream's sound in, the same with the song taken out; DELAY samples behind. playing is what the helper said
 // last (a Playing, or null); onHeard gets the mono sound for the helper, onProblem what went wrong.
 class Filter {
-  constructor(onHeard, onProblem) {
-    this.onHeard = onHeard; this.onProblem = onProblem;
+  constructor(onHeard, onProblem, onRemoval = () => {}) {
+    this.onHeard = onHeard; this.onProblem = onProblem; this.onRemoval = onRemoval;
     this.cancellers = [new Canceller(RATE), new Canceller(RATE)];
+    this.follower = new Follower();
+    this.taken = { slices: 0, into: 0, out: 0, clear: 0 }; // the sound in and out while a song is taken out, and the
+    // follower's clear gaps then, toward a removal
     this.pending = [new Float32Array(HOP), new Float32Array(HOP)]; // sound not yet a whole HOP
     this.pendingLength = 0;
     this.fed = 0;
@@ -325,6 +507,12 @@ class Filter {
         const song = this._song(this.fed);
         try {
           result = [0, 1].map((ch) => this.cancellers[ch].process(block[ch], song === null ? null : song[ch]));
+          if (song !== null) {
+            this.follower.measure(this.cancellers);
+            this._removal(block, result);
+          } else {
+            this.taken.slices = 0; this.taken.into = 0; this.taken.out = 0; this.taken.clear = this.follower.clear;
+          }
         } catch (error) { // the filter must never stop the sound: from now on it goes through
           this.broken = true;
           this.onProblem(`Filter broke | The music filter broke, the sound plays unfiltered: ${error.name}: `
@@ -344,20 +532,48 @@ class Filter {
     return out;
   }
 
+  // How far the sound was turned down while the song was taken out, told about once a second (dB, with the
+  // follower's speed and its last gap): the helper changes a copy that takes nothing out.
+  _removal(block, result) {
+    const t = this.taken;
+    for (let ch = 0; ch < 2; ch++) {
+      for (let i = 0; i < HOP; i++) { t.into += block[ch][i] * block[ch][i]; t.out += result[ch][i] * result[ch][i]; }
+    }
+    if (++t.slices < REMOVAL_SLICES) return;
+    // clear: how many times this second the song was found in step with its copy. A song quiet under talking or a
+    // game comes out little (the whole sound is hardly turned down), but it's found in step all the same; a copy
+    // of another version never is
+    const clear = this.follower.clear - t.clear;
+    if (t.into > 1e-9) {
+      this.onRemoval({ removed: 10 * Math.log10(t.into / Math.max(t.out, 1e-12)), clear, rate: this.follower.rate,
+        gap: this.follower.gap });
+    }
+    t.slices = 0; t.into = 0; t.out = 0; t.clear = this.follower.clear;
+  }
+
   _song(start) {
     const playing = this.wanted;
     const before = this.current;
     if (playing !== before) {
+      const place = playing ? playing.at(start) : null;
       if (playing && before && playing.round !== before.round) {
-        // a retry: from nothing, what they learned of the stream's EQ and delay too (it may be what failed)
+        // a retry: from nothing, what they learned of the stream's EQ, delay and speed too (it may be what failed)
         this.cancellers = [new Canceller(RATE), new Canceller(RATE)];
+        this.follower = new Follower();
+        this.taken.clear = 0;
       } else if (playing === null || before === null || !playing.sameSong(before)
-                 || Math.abs(playing.offset - before.offset) > JUMP) {
-        for (const c of this.cancellers) c.restart(); // the streamer's EQ and delay they learned stay
+                 || Math.abs(place - this.follower.pos) > JUMP) {
+        for (const c of this.cancellers) c.restart(); // the streamer's EQ, delay and speed they learned stay
       }
+      if (playing) this.follower.place(place, playing.rate);
       this.current = playing;
     }
-    return playing ? playing.slice(start, HOP) : null;
+    if (!playing) return null;
+    if (this.follower.pos + HOP * 2 <= 0 || this.follower.pos >= playing.left.length) {
+      this.follower.pos += HOP; // (before it starts, or over: nothing to take out, but its place goes on)
+      return null;
+    }
+    return this.follower.slice(playing.left, playing.right);
   }
 }
 
@@ -382,7 +598,8 @@ if (typeof registerProcessor === "function") {
       this.queueLength = 0;
       this.paused = false;
       this.filter = new Filter((mono) => this._heard(mono),
-                               (text) => this.port.postMessage({ type: "broken", text }));
+                               (text) => this.port.postMessage({ type: "broken", text }),
+                               (removal) => this.port.postMessage({ type: "removal", ...removal }));
       this.port.onmessage = (event) => this._message(event.data);
     }
 
@@ -450,5 +667,6 @@ if (typeof registerProcessor === "function") {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { Canceller, Filter, Playing, FFT, WINDOW, NORM, RATE, SIZE, HOP, DELAY, JUMP, HEARD_BATCH };
+  module.exports = { Canceller, Filter, Follower, Playing, FFT, WINDOW, NORM, RATE, SIZE, HOP, DELAY, JUMP, HEARD_BATCH,
+    readCopy, SINC, MAX_RATE, REMOVAL_SLICES };
 }

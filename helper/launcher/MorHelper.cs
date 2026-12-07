@@ -12,8 +12,8 @@ using System.Threading;
 [assembly: AssemblyTitle("Mor Helper")]
 [assembly: AssemblyProduct("Mor")]
 [assembly: AssemblyDescription("Mor's helper for Firefox")]
-[assembly: AssemblyVersion("2.0.12.0")]
-[assembly: AssemblyFileVersion("2.0.12.0")]
+[assembly: AssemblyVersion("2.0.13.0")]
+[assembly: AssemblyFileVersion("2.0.13.0")]
 
 static class Program {
     static int Main() {

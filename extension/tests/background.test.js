@@ -73,7 +73,8 @@ function load({ cookie = "tok", nativeFails = false, nativeMissing = false } = {
     proxy: { onRequest: event(), onError: event() },
   };
   // the background's waits (letting the helper go, an unlock's longest wait) never hold the tests open
-  const unrefTimeout = (fn, ms) => { const t = setTimeout(fn, ms); t.unref(); return t; };
+  const timeouts = []; // [{fn, ms, t}]: a test can run a long wait at once (laterAfter)
+  const unrefTimeout = (fn, ms) => { const t = setTimeout(fn, ms); t.unref(); timeouts.push({ fn, ms, t }); return t; };
   const context = { browser, console, setTimeout: unrefTimeout, clearTimeout, Date, URL, TextDecoder, TextEncoder, btoa, atob,
     Promise, Error, AbortController, fetch: (url, init) => api.fetch(url, init) };
   vm.createContext(context);
@@ -103,6 +104,15 @@ function load({ cookie = "tok", nativeFails = false, nativeMissing = false } = {
     },
     fetched: [],
     fetch: async (url) => { throw new Error(`no answer for ${url}`); },
+    // runs the waits of ms that are still set (their timer not cleared), as if that long had passed
+    laterAfter(ms) {
+      for (const entry of timeouts.splice(0)) {
+        if (entry.ms !== ms) { timeouts.push(entry); continue; }
+        if (entry.t._destroyed) continue;
+        clearTimeout(entry.t);
+        entry.fn();
+      }
+    },
   };
   return api;
 }
@@ -178,7 +188,7 @@ test("without a Twitch login nothing is asked, and the hub says what's needed", 
   assert.match(state.tab.unlock.error, /^Not logged in \| Log in to Twitch/);
 });
 
-test("leaving the channel takes the tab off the tunnel; the last one off stops it", async () => {
+test("leaving the channel takes the tab off the tunnel; the last one off stops it a minute later", async () => {
   const m = load();
   m.tab(1, "someone");
   m.usher(1, "someone");
@@ -188,7 +198,144 @@ test("leaving the channel takes the tab off the tunnel; the last one off stops i
   assert.strictEqual(m.route(1, "https://a.hls.ttvnw.net/v1/segment/x").type, "socks");
   m.browser.tabs.onUpdated.fire(1, { url: "https://www.twitch.tv/directory" });
   assert.strictEqual(m.route(1, "https://a.hls.ttvnw.net/v1/segment/x").type, "direct");
+  assert.ok(!m.natives.at(-1).sent.some((x) => x.type === "tunnel-stop"), "kept up for the next channel");
+  m.laterAfter(60000);
   assert.ok(m.natives.at(-1).sent.some((x) => x.type === "tunnel-stop"));
+});
+
+test("a channel opened within the minute finds the tunnel up: it isn't stopped under it", async () => {
+  const m = load();
+  m.tab(1, "someone");
+  m.usher(1, "someone");
+  await answerUnlock(m, MASTER_TUNNEL);
+  await finish(m.filters[0], MASTER_DIRECT);
+  m.browser.tabs.onUpdated.fire(1, { url: "https://www.twitch.tv/other" });
+  m.usher(1, "other");
+  const native = m.natives.at(-1);
+  await tick();
+  const ask = native.sent.filter((x) => x.type === "unlock").at(-1);
+  m.helperSays({ type: "unlock", id: ask.id, master: MASTER_TUNNEL, port: 5555, server: "wg-NL-FREE-1", error: null });
+  await finish(m.filters[1], MASTER_DIRECT);
+  m.laterAfter(60000);
+  assert.ok(!native.sent.some((x) => x.type === "tunnel-stop"));
+  assert.strictEqual(m.route(1, "https://a.hls.ttvnw.net/v1/segment/x").type, "socks");
+});
+
+test("a channel with nothing more through the VPN isn't asked again for a while: its stream starts at once", async () => {
+  const m = load();
+  m.tab(1, "someone");
+  m.usher(1, "someone");
+  await answerUnlock(m, MASTER_DIRECT);
+  await finish(m.filters[0], MASTER_DIRECT);
+  m.browser.webRequest.onBeforeRequest.listeners[1]({ tabId: 1 }); // the page loads again: a new player
+  m.usher(1, "someone");
+  await tick();
+  assert.strictEqual(m.natives.at(-1).sent.filter((x) => x.type === "unlock").length, 1);
+  assert.strictEqual(await finish(m.filters[1], MASTER_DIRECT), MASTER_DIRECT);
+  const state = await m.ask({ type: "hub-state", tabId: 1 });
+  assert.strictEqual(state.tab.unlock.nothingLocked, true);
+});
+
+test("a failed ask isn't repeated for a minute, but a rejected login is tried again on the next load", async () => {
+  const m = load();
+  m.tab(1, "someone");
+  m.usher(1, "someone");
+  await answerUnlock(m, null, { error: "No server answered | none" });
+  await finish(m.filters[0], MASTER_DIRECT);
+  m.browser.webRequest.onBeforeRequest.listeners[1]({ tabId: 1 });
+  m.usher(1, "someone");
+  await tick();
+  await finish(m.filters[1], MASTER_DIRECT);
+  assert.strictEqual(m.natives.at(-1).sent.filter((x) => x.type === "unlock").length, 1);
+  m.tab(2, "other");
+  m.usher(2, "other");
+  const asks = () => m.natives.at(-1).sent.filter((x) => x.type === "unlock");
+  await tick();
+  m.helperSays({ type: "unlock", id: asks().at(-1).id, master: null, error: "Login rejected | log in again" });
+  await finish(m.filters[2], MASTER_DIRECT);
+  m.browser.webRequest.onBeforeRequest.listeners[1]({ tabId: 2 });
+  m.usher(2, "other");
+  await tick();
+  assert.strictEqual(asks().length, 3);
+});
+
+test("previews (the front page's, the ones that play on hover) aren't unlocked", async () => {
+  const m = load();
+  m.tab(1, "someone");
+  const token = encodeURIComponent('{"player_type":"autoplay"}');
+  m.browser.webRequest.onBeforeRequest.listeners[0]({ tabId: 1, requestId: "r1", cookieStoreId: "firefox-default",
+    url: `https://usher.ttvnw.net/api/v2/channel/hls/someone.m3u8?token=${token}&sig=x` });
+  await tick();
+  assert.ok(!m.natives.some((p) => p.sent.some((x) => x.type === "unlock")));
+  m.usher(1, "someone"); // (the channel's own player, afterwards: decided as usual)
+  await tick();
+  assert.ok(m.natives.at(-1).sent.some((x) => x.type === "unlock"));
+});
+
+test("an ask while another tab's video goes through the tunnel says so, and the ad blocker's state", async () => {
+  const m = load();
+  m.tab(1, "someone");
+  m.tab(2, "other");
+  m.usher(1, "someone");
+  const first = await answerUnlock(m, MASTER_TUNNEL);
+  await finish(m.filters[0], MASTER_DIRECT);
+  assert.strictEqual(first.inUse, false);
+  assert.strictEqual(first.adblock, true);
+  m.usher(2, "other");
+  await tick();
+  const second = m.natives.at(-1).sent.filter((x) => x.type === "unlock").at(-1);
+  assert.strictEqual(second.inUse, true);
+});
+
+test("a tunneled tab's ad-free copies and their tokens are fetched through the tunnel; other tabs' directly", async () => {
+  const m = load();
+  m.tab(1, "someone");
+  m.usher(1, "someone");
+  await answerUnlock(m, MASTER_TUNNEL);
+  await finish(m.filters[0], MASTER_DIRECT);
+  const routes = [];
+  const urls = [];
+  m.fetch = async (url) => { urls.push(url); routes.push(m.route(-1, url).type); return { status: 200, text: async () => "" }; };
+  await m.context.blockerFor(1).http.get("https://usher.ttvnw.net/api/channel/hls/someone.m3u8?sig=a");
+  await m.context.blockerFor(1).http.post("https://gql.twitch.tv/gql", {}, "{}");
+  await m.context.blockerFor(2).http.get("https://usher.ttvnw.net/api/channel/hls/someone.m3u8?sig=b");
+  same(routes, ["socks", "socks", "direct"]);
+  assert.match(urls[1], /^https:\/\/gql\.twitch\.tv\/gql\?mor=\d+$/, "a token ask's own address");
+  assert.strictEqual(m.route(-1, "https://gql.twitch.tv/gql").type, "direct", "another tab's at the same moment");
+  // the same playlist asked twice at once: the first answer leaves the second's route as it is
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const order = [];
+  m.fetch = async (url) => {
+    if (order.length === 0) { order.push("first"); await held; return { status: 200, text: async () => "" }; }
+    order.push(m.route(-1, url).type);
+    return { status: 200, text: async () => "" };
+  };
+  const same1 = m.context.blockerFor(1).http.get("https://usher.ttvnw.net/api/channel/hls/someone.m3u8?sig=c");
+  const second = m.context.blockerFor(1).http.get("https://usher.ttvnw.net/api/channel/hls/someone.m3u8?sig=c");
+  await second;
+  release();
+  await same1;
+  same(order, ["first", "socks"]);
+  assert.strictEqual(m.route(1, "https://gql.twitch.tv/gql").type, "direct", "the page's own GQL asks never");
+  assert.strictEqual(m.route(-1, "https://usher.ttvnw.net/api/channel/hls/someone.m3u8?sig=a").type, "direct",
+    "only while asked");
+});
+
+test("with no VPN server, a stream after the helper was let go doesn't wait for it to start again", async () => {
+  const m = load();
+  m.tab(1, "someone");
+  m.ask({ type: "servers" }); // (the hub's list of servers starts the helper)
+  m.helperSays({ type: "hello", version: "9.9.9", tunnel: true, servers: [] });
+  m.helperSays({ type: "servers", servers: [], inUse: null, error: null });
+  const count = m.natives.length;
+  m.natives.at(-1).onDisconnect.fire({});
+  m.usher(1, "someone");
+  await tick();
+  assert.strictEqual(m.natives.length, count, "no helper started for it");
+  assert.strictEqual(await finish(m.filters.at(-1), MASTER_DIRECT), MASTER_DIRECT);
+  const state = await m.ask({ type: "hub-state", tabId: 1 });
+  assert.match(state.tab.unlock.error, /^No VPN servers \| /);
 });
 
 test("a page going away doesn't take the next page's stream off the tunnel", async () => {
@@ -294,6 +441,12 @@ test("the music filter: the tab's sound to the helper, the helper's news to the 
   assert.strictEqual(after.tab.filter.problem, null);
   assert.strictEqual(await m.ask({ type: "retry", tabId: 1 }), true);
   same(native.sent.at(-1), { type: "retry", sid: "s1" });
+  port.onMessage.fire({ type: "removal", sid: "s1", removed: 12.5, clear: 18, rate: 2e-4, gap: null });
+  same(native.sent.at(-1), { type: "removal", sid: "s1", removed: 12.5, clear: 18, rate: 2e-4, gap: null });
+  const sentBefore = native.sent.length;
+  port.onMessage.fire({ type: "removal", sid: "s1", removed: NaN }); // (nothing to tell)
+  port.onMessage.fire({ type: "removal", sid: "old", removed: 3 }); // (a session the tab has left)
+  assert.strictEqual(native.sent.length, sentBefore);
   port.onMessage.fire({ type: "filter-stop", sid: "s1" });
   same(native.sent.at(-1), { type: "filter-stop", sid: "s1" });
 });

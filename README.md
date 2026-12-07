@@ -30,7 +30,8 @@ FrankerFaceZ.
 - When no copy Twitch gives is free of the ad for a moment, the ad is cut out and the picture waits on its last
   frame while Mor looks again every few seconds; it plays on as soon as a copy turns up or the break ends. A small
   label at the top left of the player says "Waiting for ad-free feed" meanwhile, so the still picture isn't taken for a
-  hang, and Mor's hub says why ("No ad-free copy").
+  hang. Once a search has come back with no copy, the player is covered black with the time left until the ad is
+  over ("Ad ends in 0:32") and a line saying why the stream waits, and Mor's hub says the same ("No ad-free copy").
 - When there is nothing to wait on either (an ad at the very start of a stream) and no copy is free of it, the
   player is covered black with the time left in the middle ("Ad ends in 0:32"), and the ad's sound is off; a click
   on the black goes no further, so the ad can't be clicked through, while Twitch's controls keep working. Both
@@ -46,6 +47,11 @@ FrankerFaceZ.
   you've switched on, and keeps working while the Twitch tab is in the background.
 - The song is taken out of the sound as it plays. The streamer's voice, the game and alerts stay.
 - The first seconds of each song are heard until it's recognized. Songs heard before are recognized again at once.
+- The song is kept in step with the stream even when the streamer's PC plays it a little faster or slower than its
+  copy. When a copy doesn't match the version playing (a remaster, another mix), Mor notices that the song isn't
+  coming out and tries the next copy by itself.
+- Switching channels doesn't use up Shazam's allowance: the first look on a new channel waits until the last ask is
+  20 seconds old.
 - Twitch's player controls show what the filter is doing, next to Twitch's own buttons, in a few words as it happens:
   "Listening", "Asking Shazam", "Downloading", "Lining up", "Removing song". What went wrong shows
   in red; hover over it for the whole story.
@@ -110,7 +116,9 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
 4. The player gets that playlist's pieces in place of the ad's, numbered on from the ones it already has, so it
    plays on without a restart. Pieces of a moment it has already played are left out.
 5. If every copy has the ad for a moment, or Twitch refuses them, the ad's pieces are cut out and the player waits
-   on what it has while the extension asks again every few seconds. Only when the player has nothing to wait on (an
+   on what it has while the extension asks again every few seconds; once a search finds nothing, the page covers
+   the still player with the time left until the ad's end, counted by the clock. Only when the player has nothing to
+   wait on (an
    ad at the very start of a stream) do the ad's pieces go to it as Twitch sent them; the page then covers the
    player and turns its sound off until the ad's end, which Twitch's playlist gives (each ad's start and length),
    counted from how far the picture plays behind the newest video it has.
@@ -122,12 +130,18 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
 
 1. The Twitch tab sends the stream's sound through an AudioWorklet (48 kHz) on its way to the speakers, and passes a
    copy of what it hears to the helper.
-2. Every 20 seconds, until a song is found, the helper sends about 5 seconds of that sound to Shazam, which names the song. Songs heard
-   before are recognized on your PC from stored fingerprints, without asking Shazam.
+2. Every 20 seconds, until a song is found, the helper sends about 5 seconds of that sound to Shazam, which names the
+   song (one allowance for all tabs and channels). Songs heard before are recognized on your PC from stored
+   fingerprints, without asking Shazam. While the video stalls or an ad is covered, nothing is heard or sent.
 3. The helper finds the song's clean copy on YouTube Music (or YouTube), downloads it, and works out exactly where
    in the song the stream is.
 4. The tab receives the copy and its place and subtracts the song from the sound, matching the streamer's volume and
-   EQ as they change. When the stream moves in the song or the song ends, the helper notices and follows.
+   EQ as they change. The streamer's PC plays the song by one clock and sends the stream by another, so the song can
+   run a few hundred parts in a million fast or slow against its copy: the tab measures the gap between them many
+   times a second and reads the copy at the stream's own speed, to a fraction of a sample. What's left of the song
+   after the subtraction is turned down, frequency by frequency, as far as it's measured to leak there, so a voice
+   over the song stays whole. When the stream moves in the song or the song ends, the helper notices and follows;
+   when hardly anything comes out for 15 seconds, it tries another copy of the song.
 
 ### The 1440p unlock
 
@@ -136,7 +150,11 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    never changes your PC's network settings (no system VPN, no admin rights).
 2. If that playlist offers more qualities than your normal connection gets, the extension swaps it into Twitch's
    player and sends only that tab's Twitch video requests through the tunnel.
-3. The tunnel stops when you leave the stream or close Firefox.
+3. The tunnel stops a minute after you leave the stream (so the next channel's stream finds it up), or when you
+   close Firefox. A channel the VPN offers nothing more on is played directly without asking again for a few
+   minutes; previews (the front page, the players that play on hover) are never asked for.
+4. During an ad break, the ad-free copies of an unlocked stream are fetched through the tunnel too, so they come in
+   the same qualities and the same video codec as the stream.
 
 ### Logs and reports
 

@@ -88,6 +88,11 @@ test("the cover's time: the ad left past the newest segment, plus how far the pi
   assert.strictEqual(coverText(61500), "Ad ends in 1:02");
   assert.strictEqual(coverText(200), "Ad ends in 0:01", "never 0:00 while it is on");
   assert.strictEqual(coverText(null), "Ad playing, waiting for it to end");
+  // a stream waiting on the ad: past its count it doesn't stand at 0:01, it says what it waits for
+  assert.strictEqual(coverText(200, true), "Ad ends in 0:01");
+  assert.strictEqual(coverText(0, true), "Ad over, waiting for the stream");
+  assert.strictEqual(coverText(-3000, true), "Ad over, waiting for the stream");
+  assert.strictEqual(coverText(null, true), "Waiting for the ad to end");
 });
 
 test("the cover blacks out the player with the time, hides the label, and comes off cleanly", () => {

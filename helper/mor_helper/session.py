@@ -15,6 +15,8 @@ import numpy as np
 from mor_helper.musicfilter import relay, songs, status, unnamed
 
 CHUNK = 512 * 1024  # bytes of a song's copy per message: native messages to Firefox stay under 1 MB
+POOR_LIST = 30  # the latest seconds of removal a report carries
+REMOVAL_LOG_S = 10  # seconds of the tab's removal gathered into a log line
 REPORT_S = 60  # seconds of the stream's sound a report carries
 WATCH_S = 0.01  # how often the Tracker's .playing is looked at, to tell the tab as soon as it changes
 log = logging.getLogger("mor.filter")
@@ -64,6 +66,7 @@ class FilterSession:
         self.sent_copy = None  # the YouTube id of the copy the tab holds
         self.told = None  # the Playing the tab was last told
         self.seq = 0
+        self.removals = []  # dB turned down each second since the last log line
 
     def _tell(self, text):
         """A status line to the tab, and (but Shazam's countdown) to the log: what the filter did, step by step."""
@@ -148,6 +151,9 @@ class FilterSession:
             "shazam_refused": getattr(t, "refused", None), "too_many_in_a_row": getattr(t, "limited", None),
             "ask_in_s": ahead(getattr(t, "ask_at", None)), "shazam_free_in_s": ahead(getattr(t, "shazam_after", None)),
             "routine": getattr(t, "routine", None), "stopped": self.stopped.is_set(),
+            "rate_ppm": round(getattr(t, "rate", 0.0) * 1e6, 1),
+            "removed_db": [round(db, 1) for _, db in (getattr(t, "removed", None) or [])][-POOR_LIST:],
+            "poor_copies": sorted(f"{k} {v}" for k, v in (getattr(t, "poor", None) or ())),
         }
 
     def last_minute(self):
@@ -158,6 +164,29 @@ class FilterSession:
 
     def retry(self):
         self.tracker.retry_soon()
+
+    def removal(self, message):
+        """How far the tab's filter turned the sound down the last second, and how it follows the song: to the
+        Tracker (a copy that takes nothing out is changed), and to the log every REMOVAL_LOG_S."""
+        try:
+            removed = float(message.get("removed"))
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(removed):
+            return
+        clear = message.get("clear")
+        clear = int(clear) if isinstance(clear, (int, float)) and math.isfinite(clear) else None
+        feed = getattr(self.tracker, "removal", None)
+        if feed:
+            feed(removed, clear)
+        self.removals.append(removed)
+        if len(self.removals) >= REMOVAL_LOG_S:
+            rate, gap = message.get("rate"), message.get("gap")
+            log.info("%s removing: %s dB the last %d s, the song %s ppm fast against its copy%s", self.sid,
+                     " ".join(f"{r:.0f}" for r in self.removals), len(self.removals),
+                     f"{rate * 1e6:.0f}" if isinstance(rate, (int, float)) else "?",
+                     f", {gap:+.2f} samples off" if isinstance(gap, (int, float)) else "")
+            self.removals = []
 
     def broken(self, text):
         """The tab's filter broke (the sound goes through unfiltered from now on): said, and it stays said."""
@@ -203,7 +232,8 @@ class FilterSession:
         if playing is not None:
             message["playing"] = {"key": playing.song.key, "title": playing.song.title, "artist": playing.song.artist,
                                   "copy": playing.video_id or "", "offset": int(playing.offset),
-                                  "round": playing.round}
+                                  "round": playing.round, "rate": float(playing.rate),
+                                  "anchor": int(playing.anchor)}
         self.send(message)
 
     def send_copy(self, video_id, sound):

@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 
-from mor_helper.musicfilter import align, songs, status
+from mor_helper.musicfilter import align, follow, songs, status
 from mor_helper.musicfilter.canceller import DELAY, HOP, Canceller
 
 RATE = 48000
@@ -63,6 +63,13 @@ TURN_KEPT_S = 25
 # it: so the look for a clip starts this many times its last duration before the clip is due, and the clip goes out
 # on time (a look that takes longer than that still has it go out late by the difference)
 KNOWN_LEAD = 1.25
+FIT_S = 8  # seconds the places the song was found at must span before its speed is worked out from them
+FIT_PLACES = 8  # the latest places it's worked out from
+# a copy that turned the sound down by less than POOR_DB (dB) every second for POOR_S seconds while the song played
+# where it says isn't the version playing (a copy that takes the song out takes 10 dB and more; a voice over it,
+# 4 dB or so: measured 2026-12-07)
+POOR_DB = 2.0
+POOR_S = 15
 JUMP = HOP  # the song's place moving by more than this: the cancellers start over there (keeping the shape)
 # the song's place found a few samples off from where it was is no move: lining up wavers that much with the voice
 # over it, and the shape already covers such a little delay; following each would cost the shape its fine tuning
@@ -147,16 +154,22 @@ class Budget:
 
 
 class Playing:
-    """A song being taken out: its sound (16-bit stereo), and the song sample at stream sample 0 (offset); which
-    YouTube copy that is (video_id), and which retry it came from (round: the cancellers start afresh for a new one)."""
+    """A song being taken out: its sound (16-bit stereo), and where it is: the song sample under stream sample s is
+    s + offset + rate * (s - anchor) (rate: how much faster the song runs in the stream than in its copy, a few
+    parts in ten thousand at most, the streamer's clocks; see follow.py); which YouTube copy that is (video_id), and
+    which retry it came from (round: the cancellers start afresh for a new one)."""
 
-    def __init__(self, song, sound, reduced, offset, video_id=None, round=0):
+    def __init__(self, song, sound, reduced, offset, video_id=None, round=0, rate=0.0, anchor=0):
         self.song, self.sound, self.reduced, self.offset = song, sound, reduced, offset
-        self.video_id, self.round = video_id, round
+        self.video_id, self.round, self.rate, self.anchor = video_id, round, rate, anchor
 
-    def moved_to(self, offset):
-        """The same song from the same copy, at another place."""
-        return Playing(self.song, self.sound, self.reduced, offset, self.video_id, self.round)
+    def at(self, start, rate=None):
+        """The song sample (fractional) under stream sample start; by this speed, or its own."""
+        return start + self.offset + (self.rate if rate is None else rate) * (start - self.anchor)
+
+    def moved_to(self, at, start, rate=0.0):
+        """The same song from the same copy, song sample at under stream sample start."""
+        return Playing(self.song, self.sound, self.reduced, at - start, self.video_id, self.round, rate, start)
 
     def slice(self, start, length):
         """The song's sound under these stream samples, shape (2, length) floats; None once it's over or before it
@@ -232,7 +245,9 @@ class Tracker:
         self.ask_at = 0.0  # when Shazam is next asked while no song is taken out (the looks in between are local)
         # the next clip is a routine one, sent only when a request is left after it: Shazam's last answer was no song,
         # or a song that can't be taken out, or whose copies couldn't be looked for or had (tried enough)
-        self.routine = False
+        # (a new tab's or channel's first clip is one too, user's choice 2026-12-07: hopping through channels doesn't
+        # spend the spare request each time, the first clip waits for Shazam's usual 20 s as any other)
+        self.routine = True
         self.known_at = -math.inf  # when the songs heard before were last looked through (the look's start)
         self.known_took = 0.0  # how long that look took
         self.known_for = None  # the ask_at of the clip that look was for (None: for none yet)
@@ -241,6 +256,16 @@ class Tracker:
         self.asked_from = 0  # the stream sample the sound Shazam was last asked about began at
         # video id -> how far its copy runs from Shazam's (samples): a copy with a longer intro is ahead all along
         self.shifts = {}
+        # how much faster the song runs in the stream than in its copy (the streamer's clocks, see follow.py): kept
+        # across songs, learned from where the song is found (places: (stream sample, song sample) since it last moved)
+        self.rate = 0.0
+        self.places = []
+        self.playing_since = 0.0
+        # how far the tab's filter turned the sound down, each second ((clock, dB), from the tab); copies that hardly
+        # turned anything down ((song key, video id)), not tried again
+        self.removed = []
+        self.removal_lock = threading.Lock()
+        self.poor = set()
 
     def step(self):
         """One look, when it's due; called over and over by run(). A retry asked for comes first."""
@@ -300,13 +325,14 @@ class Tracker:
         self.next_at = self.clock() + CHECK_S
         sound, start = self.heard.latest(FOLLOW_S * RATE)
         playing = self.playing
-        if sound is not None and start + playing.offset >= playing.sound.shape[1]:
+        expected = round(playing.at(start, self.rate))
+        if sound is not None and expected >= playing.sound.shape[1]:
             self._set(None)  # the song is over: listen for the next one right away
             self._listen()
             return
         at = None
         if sound is not None:
-            at, _ = align.still(sound, Mono(playing.sound), playing.reduced, start + playing.offset)
+            at, _ = align.still(sound, Mono(playing.sound), playing.reduced, expected)
         if at is None:
             self.misses += 1
             self.on_step(LOST_STEP)
@@ -319,10 +345,55 @@ class Tracker:
         if self.misses:
             self.on_step(REMOVING_STEP)  # found again
         self.misses = 0
+        if abs(at - expected) > WAVER:
+            self.playing = playing.moved_to(at, start, self.rate)
+            self.places = []
+        else:
+            self._follow_speed(start, at)
+        if self._not_removed(playing):
+            return
         if self.clock() >= self.shazam_after:
             self.on_problem(None)  # the song is where it should be: all is well (but Shazam's refusal still holds)
-        if abs(at - start - playing.offset) > WAVER:
-            self.playing = playing.moved_to(at - start)
+
+    def _follow_speed(self, start, at):
+        """The song found at song sample at under stream sample start: how fast it runs against its copy (rate),
+        from where it was found over the last checks (FIT_S at least apart)."""
+        self.places = (self.places + [(start, at)])[-FIT_PLACES:]
+        if len(self.places) < 3 or self.places[-1][0] - self.places[0][0] < FIT_S * RATE:
+            return
+        x = np.array([p[0] for p in self.places], np.float64)
+        y = np.array([p[1] for p in self.places], np.float64)
+        slope = np.polyfit(x - x[0], y - y[0], 1)[0]
+        self.rate = float(min(max(slope - 1.0, -follow.MAX_RATE), follow.MAX_RATE))
+
+    def removal(self, removed_db, clear=None):
+        """How far the tab's filter turned the stream's sound down the last second (dB), and how many times it found
+        the song in step with its copy then (None: not told), from another thread."""
+        with self.removal_lock:
+            self.removed.append((self.clock(), float(removed_db), clear))
+            self.removed = self.removed[-(POOR_S * 2):]
+
+    def _not_removed(self, playing):
+        """The song plays where its copy says, but the tab's filter has hardly turned anything down for POOR_S and
+        never once found the song in step with the copy: that copy isn't the version playing (or mastered too
+        differently). (A song quiet under talking or a game comes out little of the whole sound, but is found in
+        step: its copy stays.) Said, and the song's other copies tried; none left: said for good, as for a song with
+        only other versions. Whether it was so."""
+        now = self.clock()
+        with self.removal_lock:
+            recent = [(db, clear) for at, db, clear in self.removed if now - at <= POOR_S]
+        if (now - self.playing_since < POOR_S + CHECK_S or len(recent) < POOR_S - 3
+                or max(db for db, _ in recent) >= POOR_DB or any(clear != 0 for _, clear in recent)):
+            return False
+        self.poor.add((playing.song.key, playing.video_id))
+        with self.removal_lock:
+            self.removed = []
+        log_poor = f"YouTube's copy of {playing.song} doesn't match the version playing"
+        self._set(None, wait=0)
+        self.on_problem(status.problem("Song not removed", f"{log_poor}, trying another"))
+        self.retry = (playing.song, RETRIES)  # (the other copies, without asking Shazam)
+        self.next_at = self.clock()
+        return True
 
     def retry_soon(self):
         """The app's retry button (from the status server's thread): at the next look, forget the song and ask
@@ -355,16 +426,19 @@ class Tracker:
         self.unusable.clear()
         self.mismatched.clear()
         self.shifts.clear()
+        self.poor.clear()
         self.on_step("Restarting")
         self._set(None, wait=0)
         self._listen(fresh=True, taken=taken)
 
     def _copies(self, song):
-        """The song's YouTube copies to try, the one a retry gave up on last."""
+        """The song's YouTube copies to try, the one a retry gave up on last; never one that didn't take it out."""
         avoided = self.avoid[1] if self.avoid and self.avoid[0] == song.key else None
         later = []
         try:
             for video_id in self.library.candidates(song):
+                if (song.key, video_id) in self.poor:
+                    continue
                 if video_id == avoided:
                     later.append(video_id)
                 else:
@@ -407,7 +481,8 @@ class Tracker:
                  if heard is not None else (None, 0))
         if at is not None:
             self.misses = 0
-            self.playing = playing.moved_to(at - start)
+            self.playing = playing.moved_to(at, start, self.rate)
+            self.places = []
             self.on_step(REMOVING_STEP)
             return
         if self.misses not in SHAZAM_ON_MISSES or self._shazam_wait():
@@ -519,7 +594,7 @@ class Tracker:
                 # a retry pressed while this copy was being had asked for what's done now: acted on, it would throw
                 # the copy away and fetch another
                 self.retry_wanted = False
-                self._set(Playing(song, sound, reduced, at - start, video_id, self.round))
+                self._set(Playing(song, sound, reduced, at - start, video_id, self.round, self.rate, start))
                 return
         if compared and song.key not in self.mismatched:  # once could be talking over it: tried again
             self.mismatched.add(song.key)
@@ -534,6 +609,9 @@ class Tracker:
             self.on_problem(status.problem(failed.short, f"Couldn't get {song} from YouTube: {failed}"))
             self._try_again(song)
             return
+        elif any(key == song.key for key, _ in self.poor):  # (every copy it has was tried, none took it out)
+            self.unusable[song.key] = status.problem(
+                "Song not removed", f"YouTube's copies of {song} don't match the version playing")
         else:
             self.unusable[song.key] = status.problem("Not on YouTube", f"{song} isn't on YouTube Music or YouTube")
         self.on_problem(self.unusable[song.key])
@@ -603,6 +681,7 @@ class Tracker:
         """The song being taken out now, or None; with None, Shazam is asked what's next after wait s."""
         had = self.playing is not None
         self.playing, self.misses, self.retry, self.routine, self.known_for = playing, 0, None, False, None
+        self.playing_since, self.places = self.clock(), []
         self.budget.leave(self)
         # a song just over: the next one is asked about after a moment (none before: at once)
         self.ask_at = self.clock() + wait if had and not playing else 0.0
@@ -634,6 +713,7 @@ class Filter:
         self.pending = np.zeros((2, 0), np.float32)
         self.fed = 0  # stream samples handed to the cancellers so far
         self.playing = None  # the Playing the cancellers follow, to start over when it changes
+        self.follower = follow.Follower()  # where in the song the stream is, to a fraction of a sample, and its speed
         self.broken = False
         self.held = np.zeros((2, DELAY), np.float32)  # once broken: the sound held back as long as the filter did
 
@@ -649,6 +729,8 @@ class Filter:
                 try:
                     result = np.stack([c.process(block[ch], None if song is None else song[ch])
                                        for ch, c in enumerate(self.cancellers)])
+                    if song is not None:
+                        self.follower.measure([c.parts[:3] for c in self.cancellers])
                 except Exception as error:  # the filter must never stop the sound: from now on it goes through
                     self.broken = True
                     self.on_problem(status.problem("Filter broke", "The music filter broke, the sound plays "
@@ -664,12 +746,22 @@ class Filter:
     def _song(self, start):
         playing = self.tracker.playing
         if playing is not self.playing:
+            place = playing.at(start) if playing else None
             if playing and self.playing and playing.round != self.playing.round:
-                # a retry: from nothing, what they learned of the stream's EQ and delay too (it may be what failed)
+                # a retry: from nothing, what they learned of the stream's EQ, delay and speed too (it may be what
+                # failed)
                 self.cancellers = [Canceller(RATE), Canceller(RATE)]
+                self.follower = follow.Follower()
             elif (playing is None or self.playing is None or playing.song != self.playing.song
-                  or abs(playing.offset - self.playing.offset) > JUMP):
+                  or abs(place - self.follower.pos) > JUMP):
                 for c in self.cancellers:
-                    c.restart()  # the streamer's EQ and delay they learned stay
+                    c.restart()  # the streamer's EQ, delay and speed they learned stay
+            if playing:
+                self.follower.place(place, playing.rate)
             self.playing = playing
-        return playing.slice(start, HOP) if playing else None
+        if not playing:
+            return None
+        if self.follower.pos + HOP * 2 <= 0 or self.follower.pos >= playing.sound.shape[1]:
+            self.follower.pos += HOP  # (before it starts, or over: nothing to take out, but its place goes on)
+            return None
+        return self.follower.slice(playing.sound)

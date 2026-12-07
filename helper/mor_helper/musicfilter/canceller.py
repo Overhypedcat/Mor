@@ -5,8 +5,8 @@ volume that does (their fader, ducking under their voice). So per frequency a sh
 slowly, and one volume across all frequencies follows quickly. Both learn only from where the song is what's heard:
 in the frequencies the streamer's voice fills, they hold still. A filter that kept learning there would take on a
 bit of every word and subtract it again a moment later (an echo), and a shout would throw it off so far that the
-song came through for seconds. What's left of the song after subtracting is turned down where it still outweighs
-everything else.
+song came through for seconds. What's left of the song after subtracting is turned down as far as the song is
+measured to leak through, so a voice over it stays as it is.
 
 The shape belongs to the streamer's setup, not to the song, so it's kept across songs and jumps within one
 (restart()); only a new stream starts it from nothing.
@@ -32,6 +32,22 @@ LEARN_VOLUME = 0.3  # the stream is scaled back to the song's own volume for lea
 # it (the volume sinking towards nothing, the shape growing without end); this slowly hands the volume's lasting
 # part over to the shape, keeping the volume about 1 without changing what's subtracted
 SETTLE = 0.002
+# What's left of the song after subtracting is turned down only as far as it's measured to leak: per frequency, the
+# leftover's power against the song's, averaged over LEAK_SECONDS, at its lowest (where only the song plays, the
+# leftover is all there is; a voice only adds to it), let rise by half each LEAK_RISE_SECONDS so a worse fit shows.
+# A voice over a well taken out song then stays as it is (the leftover turned down as if it were the whole song took
+# half a voice as loud as the song away: the warble on the voice). A part of the song left in step with it (a fader
+# pulled, before the volume follows) is turned down as it comes. Measured 2026-12-07 against turning every leftover
+# down as if it were the whole song, on a real song played 200 ppm fast: the song alone taken out by 44 dB (39), a
+# voice as loud as the song kept at 17.3 dB signal to distortion (17.5), one 10 dB under the song at 22.4 dB (9.3); on
+# a real stream's report, within a dB of as much taken out. Not done: averaging each frequency's turn-down with its
+# neighbours' (it pulled a voice's harmonics down with the leftover between them: 5 dB worse) and letting a
+# frequency come back up slowly (14 dB worse).
+LEAK_SECONDS = 0.3
+LEAK_RISE_SECONDS = 2.0
+STEP_SECONDS = 0.1  # what's left in step with the song is averaged over this long
+CHANCE = 2.0  # what a voice adds to the part left in step by chance is taken off this many times over (it wavers)
+OVERSUBTRACT = 3.0  # the leak measured at its lowest is taken as this much larger (it lies under its average)
 
 
 class Canceller:
@@ -47,6 +63,10 @@ class Canceller:
         self.song = np.zeros(SIZE, np.float32)
         self.overlap = np.zeros(SIZE, np.float32)
         self.share_gain = SHARE_GAIN
+        self.leak_keep = float(np.exp(-HOP / (rate * LEAK_SECONDS)))
+        self.step_keep = float(np.exp(-HOP / (rate * STEP_SECONDS)))
+        self.leak_rise = float(np.exp(np.log(1.5) * HOP / (rate * LEAK_RISE_SECONDS)))
+        self.parts = None  # the latest slice's stream and song spectra, share, leftover and song (for the Follower)
         self.reset()
 
     def reset(self):
@@ -57,6 +77,12 @@ class Canceller:
         self.song_power = 0.0
         self.frames = 0
         self.fresh = True  # the shape knows nothing yet: it learns from everything at first
+        self.left_power = np.zeros(bins)
+        self.music_power = np.zeros(bins)
+        self.leak = np.ones(bins)
+        self.in_step = np.zeros(bins, complex)
+        self.song_now = np.zeros(bins)
+        self.left_now = np.zeros(bins)
         self.restart()
 
     def restart(self):
@@ -76,6 +102,7 @@ class Canceller:
         Y = np.fft.rfft(self.stream * self.window)
         if song is None:
             E = Y
+            self.parts = None
         else:
             E = self._cancel(Y, np.fft.rfft(self.song * self.window))
         self.overlap += np.fft.irfft(E, SIZE).astype(np.float32) * self.window / self.norm
@@ -120,6 +147,29 @@ class Canceller:
             f = self.volume ** SETTLE
             self.shape *= f
             self.num, self.den, self.volume = self.num * f, self.den * f * f, self.volume / f
-        # what's left of the song, turned down where it still outweighs the rest
-        ratio = np.abs(music) ** 2 / (np.abs(E) ** 2 + np.abs(music) ** 2 + 1e-12)
-        return E * np.clip(1 - ratio, LEFTOVER_FLOOR, 1)
+        self.parts = (Y, x[:, 0], share, E, music)
+        return E * self._leftover_gain(E, music, self.volume >= QUIET_VOLUME)
+
+    def _leftover_gain(self, E, music, heard):
+        """How far each frequency of what's left is turned down: as far as the song is measured to leak there. The
+        leak is measured only while the song is heard (muted, there's nothing of it to measure, and its leak
+        would only creep up meanwhile). A part of the song left in step with it (the volume or the shape not caught up
+        yet: a fader pulled) is measured as it comes, from what's left in step with the song (a voice isn't)."""
+        left, song = np.abs(E) ** 2, np.abs(music) ** 2
+        self.in_step = self.step_keep * self.in_step + (1 - self.step_keep) * E * np.conj(music)
+        self.song_now = self.step_keep * self.song_now + (1 - self.step_keep) * song
+        self.left_now = self.step_keep * self.left_now + (1 - self.step_keep) * left
+        if heard:
+            self.left_power = self.leak_keep * self.left_power + (1 - self.leak_keep) * left
+            self.music_power = self.leak_keep * self.music_power + (1 - self.leak_keep) * song
+            ratio = self.left_power / (self.music_power + 1e-30)
+            self.leak = np.minimum(np.minimum(ratio, self.leak * self.leak_rise), 1.0)
+        # (the leak's lowest lies under its average: turned down as if larger; what's left in step is measured as it
+        # is, a voice adding to it a little by chance)
+        # (less what a voice adds by chance: an average of N frames of two unrelated sounds' product is about 1/N of
+        # their powers' product)
+        chance = self.left_now * self.song_now * (1 - self.step_keep) / (1 + self.step_keep)
+        in_step = np.maximum(np.abs(self.in_step) ** 2 - CHANCE * chance, 0.0) / (self.song_now ** 2 + 1e-30)
+        leak = np.maximum(OVERSUBTRACT * self.leak, in_step)
+        gain = np.clip(1 - np.minimum(leak, 1.0) * song / (left + 1e-30), LEFTOVER_FLOOR, 1)
+        return gain
