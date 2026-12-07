@@ -63,7 +63,7 @@ function load({ cookie = "tok", nativeFails = false, nativeMissing = false, save
       get: async (id) => ({ id, cookieStoreId: "firefox-default" }) },
     cookies: { get: async () => (cookie ? { value: cookie } : null) },
     webRequest: {
-      onBeforeRequest: event(), onHeadersReceived: event(), onBeforeSendHeaders: event(),
+      onBeforeRequest: event(), onHeadersReceived: event(), onBeforeSendHeaders: event(), onErrorOccurred: event(),
       filterResponseData: () => {
         const f = { written: [], write: (d) => f.written.push(d), close: () => { f.closed = true; } };
         filters.push(f);
@@ -91,8 +91,11 @@ function load({ cookie = "tok", nativeFails = false, nativeMissing = false, save
     },
     helperSays(message) { natives.at(-1).onMessage.fire(message); },
     ask(message) { return browser.runtime.onMessage.listeners[0](message); },
-    usher(tabId, channel) {
-      return browser.webRequest.onBeforeRequest.listeners[0]({ url: `https://usher.ttvnw.net/api/v2/channel/hls/${channel}.m3u8?x=1`,
+    // (playerType and sig: the token's, as Twitch's player puts them in the address)
+    usher(tabId, channel, playerType = null, sig = null) {
+      const token = (playerType ? `&token=${encodeURIComponent(JSON.stringify({ player_type: playerType }))}` : "")
+        + (sig ? `&sig=${sig}` : "");
+      return browser.webRequest.onBeforeRequest.listeners[0]({ url: `https://usher.ttvnw.net/api/v2/channel/hls/${channel}.m3u8?x=1${token}`,
         tabId, requestId: "r" + tabId, cookieStoreId: "firefox-default" });
     },
     route(tabId, url) { return browser.proxy.onRequest.listeners[0]({ tabId, url }); },
@@ -490,7 +493,7 @@ test("an ad blocker's backup playlists pass straight through, never held up or s
   await answerUnlock(m, MASTER_TUNNEL);
   await finish(m.filters[0], MASTER_DIRECT);
   const asks = m.natives.at(-1).sent.filter((x) => x.type === "unlock").length;
-  const backup = m.usher(1, "someone"); // vaft asking for an ad-free copy of the same stream
+  const backup = m.usher(1, "someone", "embed", "vaft"); // vaft asking for an ad-free copy of the same stream
   same(backup, {});
   // (Mor's own ad blocker reads it, to know the stream's qualities)
   assert.strictEqual(await finish(m.filters[1], MASTER_DIRECT), MASTER_DIRECT); // Twitch's answer goes to it untouched
@@ -1144,40 +1147,22 @@ test("an old helper's error about the server list answers it, and is said there 
   assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).helper.lastError, null);
 });
 
-test("the ad blocker's restart goes to the tab, keeps an unlocked stream unlocked, and its answer reaches the hub",
+test("the ad blocker's restart goes to the tab, and its answer reaches the hub",
   async () => {
     const { m, port } = await watching();
-    vm.runInContext("decided.set(1, 'someone'); vpnTabs.set(1, { channel: 'someone' })", m.context);
     vm.runInContext("blockers.get(1).restart()", m.context);
     assert.ok(port.sent.some((x) => x.type === "restart-player"));
-    assert.strictEqual(vm.runInContext("decided.has(1)", m.context), false, "its new list of qualities is unlocked again");
     port.onMessage.fire({ type: "player-restart", ok: false, why: "Twitch's player wasn't found" });
     assert.match((await m.ask({ type: "hub-state", tabId: 1 })).ads.problem, /^Sound may lag \| .*wasn't found$/);
     port.onMessage.fire({ type: "player-restart", ok: true, how: "setSrc" });
     assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).ads.problem, null);
   });
 
-test("a stream that wasn't unlocked is left to pass as it is when the player starts again", async () => {
-  const { m } = await watching();
-  vm.runInContext("decided.set(1, 'someone'); vpnTabs.delete(1)", m.context);
-  vm.runInContext("blockers.get(1).restart()", m.context);
-  assert.strictEqual(vm.runInContext("decided.get(1)", m.context), "someone");
-});
-
 test("a restart where Mor's page script doesn't run (an embedded player) is said, not skipped", async () => {
   const { m } = await watching();
   vm.runInContext("tabs.delete(1); blockers.get(1).restart()", m.context);
   assert.match(vm.runInContext("blockers.get(1).status().problem", m.context), /^Sound may lag \| .*embedded/);
 });
-
-test("a restart that didn't happen puts the unlock's decision back, so later asks of the page pass as before",
-  async () => {
-    const { m, port } = await watching();
-    vm.runInContext("decided.set(1, 'someone'); vpnTabs.set(1, { channel: 'someone' })", m.context);
-    vm.runInContext("blockers.get(1).restart()", m.context);
-    port.onMessage.fire({ type: "player-restart", ok: false, why: "Twitch's player wasn't found" });
-    assert.strictEqual(vm.runInContext("decided.get(1)", m.context), "someone");
-  });
 
 test("a Twitch tab that can't be told to restart counts as a restart that didn't happen", async () => {
   const { m, port } = await watching();
@@ -1265,4 +1250,97 @@ test("the Ear condom's card is about the Twitch tab the hub was opened on, else 
   assert.strictEqual((await m.ask({ type: "hub-state", tabId: 9 })).guard.tabId, 1); // opened on a tab not Twitch's
   vod.onMessage.fire({ type: "audio", problem: "Click the stream | after a click" });
   assert.strictEqual((await m.ask({ type: "hub-state", tabId: 3 })).guard.problem, "Click the stream | after a click");
+});
+
+// the tab's playing stream, unlocked through the VPN, as the player popout with token signature "s1"
+async function unlockedPopout() {
+  const m = load();
+  const port = m.tab(1, "someone");
+  m.usher(1, "someone", "popout", "s1");
+  await answerUnlock(m, MASTER_TUNNEL);
+  assert.strictEqual(await finish(m.filters[0], MASTER_DIRECT), MASTER_TUNNEL);
+  return { m, port, unlockAsks: () => m.natives.at(-1).sent.filter((x) => x.type === "unlock") };
+}
+
+test("an unlocked stream stays unlocked when its player starts over (7TV's restart button, Mor's own restart)", async () => {
+  const { m, unlockAsks } = await unlockedPopout();
+  m.usher(1, "someone", "popout", "s1"); // the player starts over in the same page, with the same token
+  await tick();
+  const again = unlockAsks();
+  assert.strictEqual(again.length, 2);
+  m.helperSays({ type: "unlock", id: again[1].id, master: MASTER_TUNNEL, port: 5555, server: "wg-NL-FREE-1", error: null });
+  assert.strictEqual(await finish(m.filters[1], MASTER_DIRECT), MASTER_TUNNEL);
+  assert.strictEqual(m.route(1, "https://a.hls.ttvnw.net/v1/segment/x").type, "socks");
+});
+
+test("a player starting over with a token the page asked for anew stays unlocked too", async () => {
+  const { m, unlockAsks } = await unlockedPopout();
+  await new Promise((r) => setTimeout(r, 2)); // (the page's ask comes after the decided one)
+  m.browser.runtime.onMessage.listeners[0]({ type: "media-note", text: "Page's own stream token asked as Twitch's popout player (was site)" },
+    { tab: { id: 1 } });
+  m.usher(1, "someone", "popout", "s2");
+  await tick();
+  assert.strictEqual(unlockAsks().length, 2);
+});
+
+test("another ad blocker's backup asked as the same player, with its own token, passes untouched", async () => {
+  const { m, unlockAsks } = await unlockedPopout();
+  m.usher(1, "someone", "popout", "backup");
+  await tick();
+  assert.strictEqual(unlockAsks().length, 1);
+  assert.strictEqual(await finish(m.filters[1], MASTER_DIRECT), MASTER_DIRECT);
+  assert.strictEqual(m.route(1, "https://a.hls.ttvnw.net/v1/segment/x").type, "socks"); // the stream stays on it
+});
+
+test("another, small player of another channel in the tab doesn't take the unlocked stream off the tunnel", async () => {
+  const { m, unlockAsks } = await unlockedPopout();
+  m.usher(1, "lofigirl", "popout", "s9");
+  await tick();
+  const ask = unlockAsks().at(-1);
+  assert.strictEqual(ask.channel, "lofigirl");
+  assert.strictEqual(ask.inUse, true, "its ask mustn't stop or move the tunnel the stream plays through");
+  m.helperSays({ type: "unlock", id: ask.id, master: MASTER_DIRECT, port: 5555, server: "wg-NL-FREE-1", error: null });
+  await finish(m.filters[1], MASTER_DIRECT);
+  assert.strictEqual(m.route(1, "https://a.hls.ttvnw.net/v1/segment/x").type, "socks");
+});
+
+test("a player starting over whose ask through the VPN fails plays Twitch's own stream, off the tunnel", async () => {
+  const { m, unlockAsks } = await unlockedPopout();
+  m.usher(1, "someone", "popout", "s1");
+  await tick();
+  m.helperSays({ type: "unlock", id: unlockAsks().at(-1).id, master: null, error: "No VPN server answered" });
+  assert.strictEqual(await finish(m.filters[1], MASTER_DIRECT), MASTER_DIRECT);
+  assert.strictEqual(m.route(1, "https://a.hls.ttvnw.net/v1/segment/x").type, "direct");
+});
+
+test("a stream that wasn't unlocked passes untouched when its player starts over", async () => {
+  const m = load();
+  m.tab(1, "someone");
+  m.usher(1, "someone");
+  await answerUnlock(m, MASTER_DIRECT); // nothing more through the VPN
+  await finish(m.filters[0], MASTER_DIRECT);
+  m.usher(1, "someone");
+  await tick();
+  assert.strictEqual(m.natives.at(-1).sent.filter((x) => x.type === "unlock").length, 1);
+  assert.strictEqual(await finish(m.filters[1], MASTER_DIRECT), MASTER_DIRECT);
+});
+
+test("a stream's request that failed goes into the ad blocker's log with Firefox's reason", async () => {
+  const m = load();
+  m.tab(1, "someone");
+  m.browser.webRequest.onErrorOccurred.fire({ tabId: 1, error: "NS_ERROR_NET_RESET",
+    url: "https://video-edge-abc.fra05.abs.hls.ttvnw.net/v1/segment/xyz.ts?token=secret" });
+  m.browser.webRequest.onErrorOccurred.fire({ tabId: -1, error: "NS_BINDING_ABORTED", url: "https://usher.ttvnw.net/x.m3u8" });
+  const log = vm.runInContext("adLog", m.context).join("\n");
+  assert.match(log, /tab 1: Request failed \(video piece\): NS_ERROR_NET_RESET video-edge-abc\.fra05\.abs\.hls\.ttvnw\.net\/v1\/segment\/xyz\.ts$/m);
+  assert.doesNotMatch(log, /secret|tab -1/);
+});
+
+test("another, small player of another channel unlocked in the tab leaves the tab the stream's", async () => {
+  const { m, unlockAsks } = await unlockedPopout();
+  m.usher(1, "lofigirl", "popout", "s9");
+  await tick();
+  m.helperSays({ type: "unlock", id: unlockAsks().at(-1).id, master: MASTER_TUNNEL, port: 5555, server: "wg-NL-FREE-1", error: null });
+  await finish(m.filters[1], MASTER_DIRECT);
+  assert.strictEqual(vm.runInContext("vpnTabs.get(1).channel", m.context), "someone");
 });

@@ -13,7 +13,7 @@
 > - `## Screens` sketches each page on a frame of `frame` pixels: shapes at `x,y` with size `WxH`, later ones drawn on top, a shape inside another listed under it. The sketch is a reference: build the page responsive, as each shape's text and `note` say.
 > - In a screen, `-> P5` goes to page P5, or opens it if it is a dialog, sheet or pop-up; `=> P7` sends to part P7; `-> close` closes the dialog it is on.
 
-Status: 2.1.0 released, 2026-12-08: the Ear condom (a loudness limiter with a live graph in the hub); Shazam clips 5 s first, then 10 s; the pill counts down to the next clip; the song's name on hover and in the hub while it's removed; the hub counts the ad breaks blocked since install.
+Status: 2.1.1 built, 2026-12-08: an unlocked stream stays 1440p when its player is restarted (7TV's restart button). 2.1.0: the Ear condom (a loudness limiter with a live graph in the hub); Shazam clips 5 s first, then 10 s; the pill counts down to the next clip; the song's name on hover and in the hub while it's removed; the hub counts the ad breaks blocked since install.
 
 ## Overview
 Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ads are replaced by the stream itself, the songs a streamer plays can be taken out of the stream's sound, loud moments are turned down to a limit the viewer sets (the Ear condom), and 1440p is unlocked through the viewer's own WireGuard VPN. It is a Firefox extension, whose popup (the hub) is where everything is switched and seen, plus a windowless Windows helper that runs only while the extension needs it. The ad blocker and the Ear condom live entirely in the extension; the music filter and the unlock need the helper.
@@ -131,7 +131,7 @@ Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ad
 - kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
 - in: P10 [Mor Helper]
 - does: Asks Twitch for the stream's list of qualities through the viewer's WireGuard VPN (unlock.py, vpn.py)
-- trigger: A stream's first playlist request in a tab, while the unlock is on
+- trigger: A stream's first playlist request in a tab, and each one after it from the same player while the stream plays unlocked (the player started over: Mor's restart after a break, 7TV's restart button), while the unlock is on
 - result: Twitch's list as seen through the VPN (streamlink over wireproxy, its token as the popout player's while the ad blocker is on), and a SOCKS port for the tab's video; a tunnel another tab uses is never stopped or moved by an ask
 - tech.language: Python
 - tech.runtime: The helper's process, with wireproxy
@@ -255,7 +255,7 @@ Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ad
 - S16 end by P9 [Filter worklet]: The song is subtracted from the stream's sound at the stream's own speed, until it ends or loses step (or, taking almost nothing out for 15 s, the next copy is tried)
 
 ### F3: 1440p is unlocked
-- S17 step by P4 [Background]: On a stream's first playlist request in the tab (never a preview's), the helper is asked for Twitch's list of qualities through the VPN, unless the channel was answered in the last minutes
+- S17 step by P4 [Background]: On a stream's first playlist request in the tab, and again when its unlocked player starts over (never a preview's), the helper is asked for Twitch's list of qualities through the VPN, unless the channel was answered in the last minutes
 - S18 step by P13 [1440p unlock]: Twitch is asked with streamlink over wireproxy, with the viewer's login
 - S19 question by P4 [Background]: Does that list offer more qualities than Twitch's own?
   - "yes" -> S20

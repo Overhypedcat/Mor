@@ -57,9 +57,14 @@ let adLogDetailed = true; // every playlist gets its lines in the log (storage d
 let noAdFreeCopies = false; // for trying it out: every ask for an ad-free stream fails (debugAdNoCopy)
 let fakeAdSegments = 0; // for trying it out: this many of each playlist's newest segments are made an ad (debugFakeAd)
 // tabId -> the channel whose stream the unlock already decided on, in the page that's open: later playlist asks for
-// it (an ad blocker's backup streams, the player starting over) go through untouched, never held up
+// it (another ad blocker's backup streams, asked with tokens of their own) go through untouched, never held up. An
+// ask while the tab plays it unlocked, with the same token as the one decided on or with one the page itself asked for
+// since, is that player starting over (Mor's restart after a break, 7TV's "Restart player" button, Twitch's player
+// reloading): its list of qualities comes through the VPN again, or the stream would play Twitch's own (1080p) from
+// there on.
 const decided = new Map();
-const restartUndo = new Map(); // tabId -> what decided held before restartPlayer cleared it, until the tab answers
+const decidedAs = new Map(); // tabId -> {type, sig, at}: the decided ask's token (its player type and signature)
+const pageTokens = new Map(); // tabId -> when the page last asked Twitch for its own stream token (token-type.js)
 // tabId -> the headers of the page's own asks to Twitch's GQL (lower-case names), for the ad blocker's token asks
 const gqlHeaders = new Map();
 
@@ -495,6 +500,8 @@ browser.tabs.onRemoved.addListener((tabId) => {
   if (tab) endFilter(tab);
   tabs.delete(tabId);
   decided.delete(tabId);
+  decidedAs.delete(tabId);
+  pageTokens.delete(tabId);
   blockers.delete(tabId);
   gqlHeaders.delete(tabId);
   recentPlaylists.delete(tabId);
@@ -571,14 +578,23 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
   if (channel && !settings.unlock) leaveTunnel(details.tabId);
   // (decided once for this stream: the rest pass)
   // (not for previews: the front page's carousel and the players that play on hover show no 1440p)
+  const playerType = MorAdblock.tokenPlayerType(details.url);
+  const sig = (/[?&]sig=([^&]+)/.exec(details.url) || [])[1] || null;
+  const before = decidedAs.get(details.tabId);
+  const startsOver = vpnTabs.has(details.tabId) && vpnTabs.get(details.tabId).channel === channel && Boolean(before)
+    && before.type === playerType
+    && ((sig !== null && sig === before.sig) || (pageTokens.get(details.tabId) || 0) > before.at);
   const unlock = Boolean(channel) && settings.unlock && !MorAdblock.isPreview(details.url)
-    && decided.get(details.tabId) !== channel;
+    && (decided.get(details.tabId) !== channel || startsOver);
   const ads = settings.adblock && MorAdblock.isMasterPlaylist(details.url);
   if (!unlock && !ads) return {};
-  if (unlock) decided.set(details.tabId, channel);
+  if (unlock) {
+    decided.set(details.tabId, channel);
+    decidedAs.set(details.tabId, { type: playerType, sig, at: Date.now() });
+  }
   const filter = browser.webRequest.filterResponseData(details.requestId);
   const parts = [];
-  const answer = unlock ? decideUnlock(details, channel) : null;
+  const answer = unlock ? decideUnlock(details, channel, startsOver) : null;
   // (the tab's blocker as it is now: the unlock's answer can take long, and the tab may close, load another page or
   // have its ad blocker switched off meanwhile; what's read then goes to a blocker nothing uses any more)
   const blocker = ads ? blockerFor(details.tabId) : null;
@@ -613,9 +629,22 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
 // A page loading in the tab is a new player: its stream is decided afresh.
 browser.webRequest.onBeforeRequest.addListener((details) => {
   decided.delete(details.tabId);
+  decidedAs.delete(details.tabId);
+  pageTokens.delete(details.tabId);
   if (blockers.delete(details.tabId)) tellAds(details.tabId);
   return {};
 }, { urls: ["*://*.twitch.tv/*"], types: ["main_frame"] });
+
+// A request of the stream's that failed (a playlist, a video piece, a list of qualities), with Firefox's reason, into
+// the ad blocker's log: when Twitch's player stops with an error (#1000, the download cancelled), whether Mor had a
+// hand in it (a request it cancelled, the VPN tunnel) or the network did is read from there.
+browser.webRequest.onErrorOccurred.addListener((details) => {
+  if (details.tabId < 0 || !adLogDetailed) return; // (Mor's own asks say their failures themselves)
+  const path = details.url.replace(/^https?:\/\//, "").split("?")[0];
+  const what = /usher\.ttvnw\.net/.test(path) ? "list of qualities" : /\.m3u8$/.test(path) ? "playlist" : "video piece";
+  const via = vpnTabs.has(details.tabId) && vpnTabs.get(details.tabId).port ? ", through the VPN" : "";
+  noteAds(details.tabId, `Request failed (${what}${via}): ${details.error} ${path.slice(0, 90)}`);
+}, { urls: ["*://*.ttvnw.net/*", "*://*.live-video.net/*"] });
 
 // A rewritten playlist has another length than Twitch's: its stated length goes, so nothing is cut off.
 browser.webRequest.onHeadersReceived.addListener((details) => {
@@ -637,13 +666,18 @@ function noteUnlock(tabId, unlock) {
 
 // Starts the VPN's ask right away (while Twitch answers Firefox), and returns what decides between the two once
 // Twitch's own playlist is in: the tunnel's when it offers more, else null (Twitch's goes through untouched).
-function decideUnlock(details, channel) {
+// startsOver: the tab's unlocked player starting over, which a recent answer for the channel (another tab's) mustn't
+// send to Twitch's own stream.
+function decideUnlock(details, channel, startsOver = false) {
   const tabId = details.tabId;
-  const memo = unlockMemo.get(channel);
+  // (the tab leaves the tunnel only for this channel: another player in the tab, a small one Twitch opens, mustn't
+  // take the stream that plays unlocked off it)
+  const leave = () => { if (vpnTabs.has(tabId) && vpnTabs.get(tabId).channel === channel) leaveTunnel(tabId); };
+  const memo = startsOver ? null : unlockMemo.get(channel);
   if (memo && Date.now() < memo.until) {
     // (answered a little while ago: the stream starts at once, as it did then)
     return async () => {
-      leaveTunnel(tabId);
+      leave();
       noteUnlock(tabId, memo.unlock);
       return null;
     };
@@ -656,14 +690,14 @@ function decideUnlock(details, channel) {
     noteUnlock(tabId, { via: false, checking: true });
     // (inUse: another tab's video goes through the tunnel, so a failed ask mustn't stop it or move it elsewhere;
     // adblock: the ask's token as the popout player's, which Twitch gives fewer ads, as the page's own)
-    return helper.ask({ type: "unlock", channel, token, inUse: [...vpnTabs.keys()].some((id) => id !== tabId),
+    return helper.ask({ type: "unlock", channel, token, inUse: [...vpnTabs].some(([id, entry]) => id !== tabId || entry.channel !== channel),
       adblock: settings.adblock }, UNLOCK_WAIT_MS);
   })();
   return async (direct) => {
     const reply = await asked;
     const directQualities = Mor.qualities(direct);
     if (!reply.master) {
-      leaveTunnel(tabId);
+      leave();
       const unlock = { via: false, error: reply.error || null };
       noteUnlock(tabId, unlock);
       // (a reason of the browser's own, such as no login, is checked afresh each time: it costs nothing)
@@ -675,7 +709,7 @@ function decideUnlock(details, channel) {
     }
     const unlocked = Mor.qualities(reply.master);
     if (!Mor.needsVpn("best", directQualities, unlocked)) {
-      leaveTunnel(tabId);
+      leave();
       const unlock = { via: false, nothingLocked: true, direct: directQualities, unlocked };
       noteUnlock(tabId, unlock);
       unlockMemo.set(channel, { until: Date.now() + NOTHING_LOCKED_MS, unlock });
@@ -683,6 +717,10 @@ function decideUnlock(details, channel) {
     }
     for (const entry of vpnTabs.values()) entry.port = reply.port; // one tunnel: every tab follows it
     const extra = Mor.unlockedOnly(directQualities, unlocked);
+    // (another, small player of another channel in a tab whose own stream plays unlocked: its videos go through the
+    // tab's tunnel anyway; the tab stays the stream's, as the hub shows it)
+    const own = vpnTabs.get(tabId);
+    if (own && own.channel !== channel) return reply.master;
     joinTunnel(tabId, { channel, port: reply.port, server: reply.server, extra });
     noteUnlock(tabId, { via: true, server: reply.server, extra });
     return reply.master;
@@ -876,18 +914,13 @@ function askPage(tab) {
 }
 
 // Starts Twitch's player in the tab again (content/player-restart.js), after an ad break answered with an
-// ad-free copy. The 1440p unlock decides on its new list of qualities again, as on a new page, so it stays unlocked.
+// ad-free copy. (An unlocked stream's new list of qualities comes through the VPN again, as any of an unlocked tab.)
 function restartPlayer(tabId, blocker) {
   if (blockers.get(tabId) !== blocker) return; // (the tab's ad blocker was dropped since: its retries end here)
   const tab = tabs.get(tabId);
   if (!tab) {
     blocker.restarted(false, "Mor's page script isn't running where this stream plays (a player embedded in another site?)");
     return;
-  }
-  // (put back if the player doesn't start again: then no new list comes, and later asks of the page pass as before)
-  if (vpnTabs.has(tabId) && decided.has(tabId)) {
-    restartUndo.set(tabId, decided.get(tabId));
-    decided.delete(tabId);
   }
   try {
     tab.port.postMessage({ type: "restart-player" });
@@ -898,9 +931,6 @@ function restartPlayer(tabId, blocker) {
 
 // The tab's answer to restartPlayer.
 function restartAnswered(tabId, ok, why, how) {
-  const undo = restartUndo.get(tabId);
-  restartUndo.delete(tabId);
-  if (!ok && undo !== undefined && !decided.has(tabId)) decided.set(tabId, undo);
   const blocker = blockers.get(tabId);
   if (blocker) blocker.restarted(ok, why, how);
 }
@@ -1166,6 +1196,10 @@ browser.runtime.onConnect.addListener((port) => {
 browser.runtime.onMessage.addListener((message, sender) => {
   switch (message.type) {
     case "media-note": // what Twitch's player did with the stream (content/media-watch.js), for the ad blocker's log
+      if (sender && sender.tab && typeof message.text === "string"
+        && message.text.startsWith("Page's own stream token asked as")) {
+        pageTokens.set(sender.tab.id, Date.now()); // (a new token of the page's own: its player's next ask is a start)
+      }
       if (settings.adblock && sender && sender.tab && typeof message.text === "string") {
         noteAds(sender.tab.id, `Player: ${message.text.slice(0, 600)}`);
       }
