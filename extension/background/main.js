@@ -75,6 +75,19 @@ async function loadSettings() {
   noAdFreeCopies = Boolean(saved.debugAdNoCopy);
 }
 
+// The ad breaks blocked since Mor was installed, all channels and tabs together (the hub's count): kept in storage,
+// added to as breaks are blocked (also before the stored count has been read: both are added up).
+let breaksBlocked = 0;
+const breaksRead = browser.storage.local.get("breaksBlocked")
+  .then((saved) => { breaksBlocked += Number(saved.breaksBlocked) || 0; })
+  .catch((error) => console.error("Mor: the ad breaks blocked so far couldn't be read", error));
+
+function countBlockedBreak(tabId) {
+  breaksBlocked += 1;
+  breaksRead.then(() => browser.storage.local.set({ breaksBlocked }))
+    .catch((error) => noteAds(tabId, `The count of ad breaks blocked couldn't be saved: ${error.message}`));
+}
+
 function saveSettings() {
   return browser.storage.local.set({ filterOn: settings.filterOn, unlock: settings.unlock, adblock: settings.adblock });
 }
@@ -407,6 +420,10 @@ function onTabMessage(tabId, tab, message) {
       break;
     case "audio":
       tab.audio = message.problem || null;
+      break;
+    case "guard": // what keeps the Ear condom from working in the tab, and what else the hub says of it
+      tab.guard = message.problem || null;
+      tab.guardNote = message.note || null;
       break;
     case "player-restart": {
       restartAnswered(tabId, Boolean(message.ok), message.why || "no reason given", message.how);
@@ -892,7 +909,7 @@ function blockerFor(tabId) {
   let blocker = blockers.get(tabId);
   if (!blocker) {
     blocker = new MorAdblock.Blocker({ http: adHttpFor(tabId), log: (text) => noteAds(tabId, text),
-      changed: () => tellAds(tabId), detailed: () => adLogDetailed, restart: () => restartPlayer(tabId, blocker),
+      changed: () => tellAds(tabId), blocked: () => countBlockedBreak(tabId), detailed: () => adLogDetailed, restart: () => restartPlayer(tabId, blocker),
       pageHeaders: () => gqlHeaders.get(tabId) || {} });
     blockers.set(tabId, blocker);
     // (a request can come in after its tab closed, when nothing would take its blocker away again)
@@ -1057,7 +1074,8 @@ function hubTabId(tabId) {
 function adsStatus(askedFor, tabId) {
   if (!settings.adblock) return null;
   const id = adsTab(askedFor, tabId);
-  return blockers.has(id) ? blockers.get(id).status() : null;
+  // (the breaks blocked: since Mor was installed, not in this stream only)
+  return blockers.has(id) ? { ...blockers.get(id).status(), breaks: breaksBlocked } : null;
 }
 
 // The tab whose ad blocker the hub speaks of (and an ad blocker report is of).
@@ -1102,6 +1120,12 @@ function reloaded(tabId) {
   });
 }
 
+function guardTab(askedFor, tabId) {
+  const id = tabs.has(askedFor) ? askedFor : tabId;
+  const tab = tabs.get(id);
+  return tab ? { tabId: id, problem: tab.guard || tab.audio || null, note: tab.guardNote || null } : null;
+}
+
 async function hubState(askedFor) {
   const tabId = hubTabId(askedFor);
   const tab = tabs.get(tabId);
@@ -1125,6 +1149,9 @@ async function hubState(askedFor) {
     loggedIn: Boolean(token),
     tab: tab ? { channel: tab.channel, hevc: tab.hevc, filterOn: filterOn(tab.channel), filter: tab.filter,
       audio: tab.audio, unlock: tab.unlock, via: vpnTabs.has(tabId) } : null,
+    // the Ear condom's card is about the Twitch tab the hub was opened on (a video, a clip, the stream in the small
+    // player), else about the tab the other cards are about
+    guard: guardTab(askedFor, tabId),
     now: Date.now(),
   };
 }

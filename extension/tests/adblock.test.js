@@ -115,7 +115,7 @@ function tokenResponse(playerType) {
 // A tab's blocker with a clock the test moves, and what it told along the way: notices holds "blocking 1080p"
 // (the banner naming the ad-free stream's quality), "blocking" (the ad cut out) and "over" (a break counted).
 function tab() {
-  const c = { now: 1000000, http: new FakeHttp(), notices: [], lines: [], changes: 0, detailed: false };
+  const c = { now: 1000000, http: new FakeHttp(), notices: [], lines: [], changes: 0, detailed: false, blocked: 0 };
   let banner = null;
   let breaks = 0;
   c.blocker = new MorAdblock.Blocker({
@@ -125,6 +125,7 @@ function tab() {
     deviceId: "device",
     prewarm: false, // (asked for at a break, unless a test is about asking ahead)
     log: (line) => c.lines.push(line),
+    blocked: () => { c.blocked += 1; },
     detailed: () => c.detailed,
     changed: () => {
       c.changes += 1;
@@ -716,6 +717,7 @@ test("a break replaced by an ad-free stream is counted once when it ends", async
   await c.poll(NATIVE_1080, media("n", 107, "llll", false));
 
   assert.strictEqual(c.status().breaks, 1);
+  assert.strictEqual(c.blocked, 1); // (told once, for the hub's count since install)
   assert.strictEqual(c.status().activity, MorAdblock.BREAK_OVER);
 });
 

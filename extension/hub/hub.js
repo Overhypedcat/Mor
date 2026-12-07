@@ -80,6 +80,124 @@ function renderFilter() {
   renderReport("filter", true);
 }
 
+// The Ear condom: one setting for all of Twitch, in storage (each Twitch tab follows it, content/twitch.js); its
+// graph is fed live by the stream's tab while it's on and the hub is open.
+const GUARD_DB = -6;
+const GUARD_SAVE_MS = 100; // the slider's value is saved this often while it's dragged (each tab follows at once)
+// (pendingOn: the switch's own saves not yet come back from storage, whose echoes mustn't flip it back meanwhile)
+const guard = { on: false, db: GUARD_DB, known: false, saveTimer: null, pendingOn: 0, error: null };
+const GUARD_ERROR_KEPT_MS = 30000;
+let guardErrorTimer = null;
+const graph = new GuardGraph.Graph($("guard-graph"));
+let levels = null; // {tabId, port} watching that tab's levels
+let drawing = false;
+
+function renderGuard() {
+  setSwitch($("guard-switch"), guard.on, guard.known);
+  show($("guard-body"), guard.on);
+  $("guard-limit").value = String(guard.db);
+  $("guard-value").textContent = `${guard.db} dB`;
+  graph.limitDb = guard.db;
+  const about = state && state.guard; // (the tab the hub was opened on, when it's Twitch's)
+  // what the card says under the graph: why the switch or the limit wasn't saved, what keeps the sound from being
+  // turned down, else why the graph stands at the bottom
+  const problem = guard.error || (guard.on && about && about.problem);
+  const note = guard.on && !problem && state ? (about ? about.note : "No stream open") : null;
+  show($("guard-status"), Boolean(problem || note));
+  if (problem) showStatus("guard", ...Mor.splitProblem(problem), "bad");
+  else if (note) showStatus("guard", note, null, "");
+  // (the page view, for adding VPN servers, has no card: nothing watched or drawn)
+  watchLevels(guard.on && !isPage && about ? about.tabId : null);
+  if (guard.on && !isPage && !drawing) {
+    drawing = true;
+    requestAnimationFrame(drawGraph);
+  }
+}
+
+function drawGraph(now) {
+  if (!guard.on || isPage) {
+    drawing = false;
+    return;
+  }
+  graph.draw(now);
+  requestAnimationFrame(drawGraph);
+}
+
+// The stream's tab tells its levels to the hub's port while it's connected (and only then measures them for it).
+function watchLevels(tabId) {
+  if ((levels && levels.tabId) === tabId) return;
+  if (levels) levels.port.disconnect();
+  levels = null;
+  graph.clear();
+  if (tabId == null) return;
+  let port;
+  try {
+    port = browser.tabs.connect(tabId, { name: "mor-levels" });
+  } catch (error) {
+    return; // (the tab is gone: the next refresh knows)
+  }
+  const mine = { tabId, port };
+  levels = mine;
+  port.onMessage.addListener((message) => {
+    if (message.type === "level") graph.add(message.level, performance.now());
+  });
+  // (the page reloaded or went: connected again at the next refresh, while the tab is still Mor's)
+  port.onDisconnect.addListener(() => { if (levels === mine) levels = null; });
+}
+
+function setGuard(values) {
+  if (typeof values.guardOn === "boolean") guard.on = values.guardOn;
+  if (typeof values.guardDb === "number") guard.db = values.guardDb;
+  guard.known = true;
+  renderGuard();
+}
+
+// A save that failed: said under the card for a while (nothing is left failing: the next press saves again).
+function guardSaveFailed(what, error) {
+  guard.error = `Not saved | The Ear condom's ${what} couldn't be saved: ${error.message}`;
+  clearTimeout(guardErrorTimer);
+  guardErrorTimer = setTimeout(() => { guard.error = null; renderGuard(); }, GUARD_ERROR_KEPT_MS);
+  renderGuard();
+}
+
+$("guard-switch").addEventListener("click", () => {
+  if (!guard.known) return;
+  guard.on = !guard.on; // (each press flips what's shown; the saves go out in order, the last one stays)
+  guard.pendingOn += 1;
+  renderGuard();
+  browser.storage.local.set({ guardOn: guard.on }).then(() => {
+    guard.error = null;
+  }, (error) => {
+    guard.pendingOn -= 1; // (no echo will come of it)
+    browser.storage.local.get("guardOn").then((saved) => setGuard({ guardOn: Boolean(saved.guardOn) }), () => {});
+    guardSaveFailed("switch", error);
+  });
+});
+
+function saveLimit() {
+  clearTimeout(guard.saveTimer);
+  guard.saveTimer = null;
+  browser.storage.local.set({ guardDb: guard.db }).catch((error) => guardSaveFailed("limit", error));
+}
+
+$("guard-limit").addEventListener("input", () => {
+  guard.db = Number($("guard-limit").value);
+  renderGuard();
+  if (!guard.saveTimer) guard.saveTimer = setTimeout(saveLimit, GUARD_SAVE_MS);
+});
+$("guard-limit").addEventListener("change", saveLimit);
+
+browser.storage.local.get(["guardOn", "guardDb"]).then(setGuard, () => setGuard({}));
+browser.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  // (another window's hub; this one's own saves come back as they are, and are passed over)
+  if (changes.guardOn) {
+    if (guard.pendingOn > 0) guard.pendingOn -= 1;
+    else setGuard({ guardOn: changes.guardOn.newValue });
+  }
+  if (changes.guardDb && !guard.saveTimer) setGuard({ guardDb: changes.guardDb.newValue });
+});
+
 let adsPending = false; // the ad blocker's switch was pressed and its answer isn't in yet: the next press waits
 const ADS_ERROR_KEPT_MS = 30000;
 let adsErrorTimer = null;
@@ -221,6 +339,7 @@ function render() {
   renderHelper();
   renderAds();
   renderFilter();
+  renderGuard();
   renderUnlock();
   renderServers();
 }

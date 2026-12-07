@@ -13,22 +13,22 @@
 > - `## Screens` sketches each page on a frame of `frame` pixels: shapes at `x,y` with size `WxH`, later ones drawn on top, a shape inside another listed under it. The sketch is a reference: build the page responsive, as each shape's text and `note` say.
 > - In a screen, `-> P5` goes to page P5, or opens it if it is a dialog, sheet or pop-up; `=> P7` sends to part P7; `-> close` closes the dialog it is on.
 
-Status: 2.0.13 released (store and GitHub), 2026-12-07: the music filter follows the stream's speed, a cleaner leftover, copies changed when a song isn't coming out, the channel-switch Shazam wait; the waiting stream covered with its time left and why; the modules' rough edges with each other smoothed.
+Status: 2.1.0 built, 2026-12-08: the Ear condom (a loudness limiter with a live graph in the hub); Shazam clips 5 s first, then 10 s; the pill counts down to the next clip; the song's name on hover and in the hub while it's removed; the hub counts the ad breaks blocked since install.
 
 ## Overview
-Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's ads are replaced by the stream itself, the songs a streamer plays can be taken out of the stream's sound, and 1440p is unlocked through the viewer's own WireGuard VPN. It is a Firefox extension, whose popup (the hub) is where everything is switched and seen, plus a windowless Windows helper that runs only while the extension needs it. The ad blocker lives entirely in the extension; the music filter and the unlock need the helper.
+Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ads are replaced by the stream itself, the songs a streamer plays can be taken out of the stream's sound, loud moments are turned down to a limit the viewer sets (the Ear condom), and 1440p is unlocked through the viewer's own WireGuard VPN. It is a Firefox extension, whose popup (the hub) is where everything is switched and seen, plus a windowless Windows helper that runs only while the extension needs it. The ad blocker and the Ear condom live entirely in the extension; the music filter and the unlock need the helper.
 
 ## Parts
 ### P1: Viewer
 - kind: user (a person or role who uses or is affected by the software; context only, nothing to build)
 - in: -
 - does: Watches Twitch in Firefox on a Windows PC
-- wants: No ads, streams without the streamer's music when they choose, 1440p where Twitch keeps it from them; to see what Mor is doing and to report it when it fails
+- wants: No ads, streams without the streamer's music when they choose, no sound louder than they can stand, 1440p where Twitch keeps it from them; to see what Mor is doing and to report it when it fails
 
 ### P2: Mor extension
 - kind: frontend (the user-facing application: a web app, desktop app or mobile app; its pages go inside it)
 - in: -
-- does: Works in the Twitch tab: blocks ads, filters music, unlocks quality; the hub is its one place of control
+- does: Works in the Twitch tab: blocks ads, filters music, limits loudness, unlocks quality; the hub is its one place of control
 - users: The viewer, from the toolbar button (hub) and Twitch's own player controls
 - tech.platform: Firefox desktop extension (Manifest V2, add-on id mor@overhypedcat), Firefox 140 and later
 - tech.framework: Plain JavaScript, no build step; tests run under node --test
@@ -37,8 +37,8 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 - kind: page (one page, screen or window of a frontend)
 - in: P2 [Mor extension]
 - does: The extension's popup: the only place Mor is switched and its state shown
-- shows: The Twitch tab Mor works in (even when opened from another tab); the ad blocker's card (on by default, what it is doing, what went wrong); the music filter's card (off by default, switched per channel; its step in a few words, the whole story underneath); the 1440p unlock and its VPN configs; a setup card when the helper is missing or older; the version at its foot
-- actions: Switch each feature; retry the music filter; report a failure (a flag in each status row saves a report on the PC); add or remove a VPN config
+- shows: The Twitch tab Mor works in (even when opened from another tab); the ad blocker's card (on by default, what it is doing, the ad breaks blocked since Mor was installed, what went wrong); the music filter's card (off by default, switched per channel; its step in a few words, underneath the whole story of a problem or the name of the song being removed); the Ear condom's card under it (off by default, one setting for all channels; while on, the stream's loudness over the last 8 s with the limit as a line and what went over it in the accent colour, and a slider for the limit, -60 to 0 dB); the 1440p unlock and its VPN configs; a setup card when the helper is missing or older; the version at its foot
+- actions: Switch each feature; set the Ear condom's limit; retry the music filter; report a failure (a flag in each status row saves a report on the PC); add or remove a VPN config
 
 ### P4: Background
 - kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
@@ -61,9 +61,9 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 ### P6: Twitch page scripts
 - kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
 - in: P2 [Mor extension]
-- does: Mor inside the Twitch page (content/twitch.js, ad-banner.js, media-watch.js, player-restart.js, player-row.js): takes the stream's sound for the music filter, shows Mor's words on the player, covers ads, restarts Twitch's player after a break
+- does: Mor inside the Twitch page (content/twitch.js, ad-banner.js, media-watch.js, player-restart.js, player-row.js): takes the stream's sound through the music filter and then the Ear condom (either alone), shows Mor's words on the player, covers ads, restarts Twitch's player after a break
 - trigger: A Twitch channel page loading, the player's video changing, messages from the background
-- result: The music filter's few words in Twitch's control bar; the ad blocker's label at the player's top left ("Blocking ads (720p)" while a copy plays in the ad's place, "Waiting for ad-free feed" while the player waits); the black ad cover with "Ad ends in m:ss" and the sound off, during which only Twitch's control bar and its menus take clicks on the player; a player restart at a break's end so sound and picture are in step; the player's sound-picture positions in the ad blocker's log
+- result: The music filter's few words in Twitch's control bar ("Listening in 12 s" counting down to the next clip, "Listening" while it's heard; the song's name as the tooltip while "Removing song"); the Ear condom's levels to the hub while it's open; the ad blocker's label at the player's top left ("Blocking ads (720p)" while a copy plays in the ad's place, "Waiting for ad-free feed" while the player waits); the black ad cover with "Ad ends in m:ss" and the sound off, during which only Twitch's control bar and its menus take clicks on the player; a player restart at a break's end so sound and picture are in step; the player's sound-picture positions in the ad blocker's log
 - tech.language: JavaScript
 - tech.runtime: Content scripts on www.twitch.tv and m.twitch.tv
 
@@ -94,6 +94,15 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 - tech.language: JavaScript
 - tech.runtime: AudioWorklet
 
+### P22: Ear condom
+- kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
+- in: P2 [Mor extension]
+- does: Turns the stream's sound down to the viewer's limit wherever it's louder (audio/guard-worklet.js): RMS of a 10 ms window, the sound held back 5 ms, the gain falling in about 1.5 ms, held 0.1 s and rising over about 0.2 s, so nothing clicks or pumps; measures what's heard after Twitch's volume
+- trigger: The Ear condom switched on in the hub (every Twitch tab follows the stored setting), with or without the music filter
+- result: No sound louder than the limit; while the hub watches, the loudest level of each 50 ms for its graph
+- tech.language: JavaScript
+- tech.runtime: AudioWorklet
+
 ### P10: Mor Helper
 - kind: group (groups parts that belong together, such as a subsystem; the parts are inside it)
 - in: -
@@ -114,7 +123,7 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 - in: P10 [Mor Helper]
 - does: Names the song the streamer plays and lines up its clean copy (musicfilter/relay.py, session.py, songs.py, align.py, canceller.py, unnamed.py)
 - trigger: The stream's sound arriving while the filter is on for the channel
-- result: A 5 s clip every 20 s to Shazam (songs heard before are looked for locally first; a shared request budget across tabs and channels, a new channel's first clip waiting its turn too); the clean copy from YouTube Music, then YouTube (top 3 each), cached; the copy lined up (bar 14), its speed against the stream fitted, and its samples sent to the worklet; a copy that takes almost nothing out for 15 s is swapped for the next; status words for the pill and hub
+- result: A clip every 20 s to Shazam, 5 s for a round's first (a channel opened, a song over, a retry) and 10 s after an answer without a song, with a countdown to it for the pill (songs heard before, on 5 s, are looked for locally first; a shared request budget across tabs and channels, a new channel's first clip waiting its turn too); the clean copy from YouTube Music, then YouTube (top 3 each), cached; the copy lined up (bar 14), its speed against the stream fitted, and its samples sent to the worklet; a copy that takes almost nothing out for 15 s is swapped for the next; status words for the pill and hub
 - tech.language: Python
 - tech.runtime: The helper's process
 
@@ -148,7 +157,7 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 - kind: database (structured persistent data the software stores and queries)
 - in: -
 - does: The extension's settings (browser.storage.local)
-- records: adblock (on unless false); filterOn (channels the music filter is on for); unlock (its switch and settings); debug flags (debugAdLog, debugFakeAd, debugAdNoCopy)
+- records: adblock (on unless false); filterOn (channels the music filter is on for); unlock (its switch and settings); guardOn and guardDb (the Ear condom's switch and limit, default -6 dB); breaksBlocked (ad breaks blocked since install); debug flags (debugAdLog, debugFakeAd, debugAdNoCopy)
 - lifetime: Kept while the extension is installed
 - access: The extension's background, hub and content scripts
 - tech.storage: browser.storage.local
@@ -164,7 +173,7 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 ### P18: Shazam
 - kind: external (a third-party API or platform the software uses but does not build, such as payments, email, maps, AI or sign-in)
 - in: -
-- does: Names the song in a 5 s clip of the stream's sound
+- does: Names the song in a 5 s or 10 s clip of the stream's sound
 - which: Shazam's recognition service, through the helper
 - account: None; rate-limited per PC, which the request budget respects
 - tech.api: Shazam's recognition API, from Python
@@ -198,7 +207,7 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 - L2: P2 [Mor extension] -> P10 [Mor Helper]: native messaging: the stream's sound, unlock asks, log lines and report requests; back: songs to subtract, the unlock's list of qualities, status
 - L3: P2 [Mor extension] -> P17 [Twitch]: stream token asks and playlists for the ad-free copies, as Twitch's other players (logged in with the page's headers, three Android ones logged out)
 - L4: P10 [Mor Helper] -> P17 [Twitch]: the stream's list of qualities, asked through the VPN
-- L5: P10 [Mor Helper] -> P18 [Shazam]: 5 s clips of the stream's sound
+- L5: P10 [Mor Helper] -> P18 [Shazam]: 5 s and 10 s clips of the stream's sound
 - L6: P10 [Mor Helper] -> P19 [YouTube Music and YouTube]: song searches and downloads
 - L7: P10 [Mor Helper] -> P20 [WireGuard VPN server]: the unlock's tunnel (wireproxy)
 - L8: P10 [Mor Helper] -> P15 [Mor data folder]: logs, reports, the song cache and unnamed clips
@@ -213,6 +222,8 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 - L17: P11 [Host] -> P12 [Music filter]: the stream's sound and each tab's filter switch; back: songs and status
 - L18: P11 [Host] -> P13 [1440p unlock]: unlock asks; back: the list of qualities and the SOCKS port
 - L19: P11 [Host] -> P14 [Reports and logs]: log lines and report requests
+- L20: P6 [Twitch page scripts] -> P22 [Ear condom]: the stream's sound (after the music filter, when it's on) and the limit; back: the levels while watched
+- L21: P6 [Twitch page scripts] -> P3 [Hub]: the Ear condom's levels, 20 a second, while the hub is open (it connects to the tab)
 
 ## Flows
 ### F1: An ad break
@@ -233,7 +244,7 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 
 ### F2: A song is taken out
 - S11 step by P6 [Twitch page scripts]: With the filter on for the channel, the stream's sound goes to the helper
-- S12 step by P12 [Music filter]: Every 20 s a 5 s clip is looked for among songs heard before, then sent to Shazam
+- S12 step by P12 [Music filter]: Every 20 s a clip (5 s first, 10 s after an answer without a song) is looked for among songs heard before, then sent to Shazam
 - S13 question by P12 [Music filter]: Is a song named?
   - "no" -> S12
   - "yes" -> S14
@@ -252,4 +263,4 @@ Mor makes watching Twitch in Firefox on Windows better in three ways: Twitch's a
 - S20 end by P4 [Background]: That list goes into the player, and only this tab's video requests go through the SOCKS tunnel
 - S21 end by P4 [Background]: The player keeps Twitch's own list, direct; the answer is remembered for the channel a few minutes, and a tunnel no tab uses any more stops a minute later
 
-<!-- ante-layout {"P1":[0,0],"P10":[920,0],"P11":[0,0],"P12":[460,0],"P13":[460,220],"P14":[0,220],"P15":[920,220],"P16":[460,220],"P17":[920,-220],"P18":[1380,0],"P19":[1380,220],"P2":[460,0],"P20":[1380,440],"P21":[0,220],"P3":[0,0],"P4":[460,0],"P5":[920,0],"P6":[460,220],"P7":[0,220],"P8":[920,220],"P9":[460,440]} -->
+<!-- ante-layout {"P1":[0,0],"P10":[920,0],"P11":[0,0],"P12":[460,0],"P13":[460,220],"P14":[0,220],"P15":[920,220],"P16":[460,220],"P17":[920,-220],"P18":[1380,0],"P19":[1380,220],"P2":[460,0],"P20":[1380,440],"P21":[0,220],"P22":[0,440],"P3":[0,0],"P4":[460,0],"P5":[920,0],"P6":[460,220],"P7":[0,220],"P8":[920,220],"P9":[460,440]} -->

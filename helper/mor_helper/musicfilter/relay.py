@@ -17,8 +17,11 @@ RATE = 48000
 HEARD_S = 12  # seconds of the stream kept for recognizing and lining up
 MATCH_S = 8  # seconds of the stream a song's copy is first lined up with: sure of the place before taking it out
 FOLLOW_S = 4  # seconds checked against the song while it's taken out: short, so a song change shows quickly
-ASK_S = 5  # seconds Shazam hears, sent in one request: short, so a song is named soon after it starts (it was 10 s
-# from 2026-10-31 to 2026-11-20, for songs that start quietly; the next ask, LISTEN_GAP_S later, covers those)
+ASK_S = 5  # seconds Shazam hears in a listening round's first clip (a channel opened, a song over, a retry): short,
+# so a song is named soon after it starts
+LONGER_ASK_S = 10  # ...and in every clip after an answer without a song (user's choice, 2026-12-08): what's still
+# unnamed is likely under talking or quiet, so Shazam hears twice as much of it, at the same one request each
+# BUDGET_EVERY_S (the clip's sound is all new: HEARD_S holds it, and the asks are BUDGET_EVERY_S apart)
 CHECK_S = 4  # how often the song's place is checked while it's being taken out
 LOST = 6  # checks in a row (about 24 s) without finding the song where it should be: it has stopped
 SHAZAM_ON_MISSES = (2, 4)  # which of those checks ask Shazam what's playing, when the song can't be found anywhere
@@ -45,8 +48,8 @@ BUDGET_EVERY_S = 20  # one more each this long: 3 a minute
 # ...and when it refuses anyway, it's left alone this long, doubling each time it still does, up to LIMITED_MAX_S
 LIMITED_S = 60
 LIMITED_MAX_S = 240
-# While no song is being taken out, an answer without a song has Shazam next asked about the ASK_S seconds that come
-# after this gap: with the clip, one ask each BUDGET_EVERY_S. Listening uses the budget as fast as it refills, for as
+# While no song is being taken out, an answer without a song has Shazam next asked BUDGET_EVERY_S later, about the
+# last LONGER_ASK_S seconds of it (the rest is the gap). Listening uses the budget as fast as it refills, for as
 # long as it takes (no rest, no easing off: with no music the filter is switched off). One request is kept spare
 # for a song's end, a song lost and the retry button: a routine clip (Tracker.routine) goes out only when one is
 # left after it, so once the spare was used the next clip waits for it to be back, at most about 40 s after the
@@ -54,7 +57,6 @@ LIMITED_MAX_S = 240
 # again about a song that can't be taken out, or after YouTube couldn't be reached, is routine too. A song is
 # wholly in a clip about 25 s after it starts at most (about 40 s after a retry). (Until 2026-12-03: a 3 s gap, and after two answers without a song a minute's rest, which spent both on a
 # quiet start and missed a song starting 15 s in for a minute.)
-LISTEN_GAP_S = BUDGET_EVERY_S - ASK_S
 # Several tabs filtering share the budget: their routine clips take turns, in the order they came due (a tab that
 # found a song, was refused by Shazam or closed leaves the line; one not heard from for this long, whatever kept it,
 # gives its turn up)
@@ -75,7 +77,8 @@ JUMP = HOP  # the song's place moving by more than this: the cancellers start ov
 # over it, and the shape already covers such a little delay; following each would cost the shape its fine tuning
 WAVER = align.REACH
 # what it's doing, as the pill on the player and the hub say it (status.py): a few words, never a song's name
-LISTENING_STEP = "Listening"
+LISTENING_STEP = "Listening"  # while the clip Shazam is asked about next is being heard
+WAITING_STEP = "Listening in"  # before that, counting down to it (status UNTIL)
 ASKING_STEP = "Asking Shazam"
 REMOVING_STEP = "Removing song"
 LOST_STEP = "Lost sync, searching"
@@ -97,9 +100,8 @@ class Mono:
 
 
 def listen_wait():
-    """Seconds from one ask to the next while no song is found: a LISTEN_GAP_S gap, then ASK_S seconds of new
-    sound, however many answers without a song came before."""
-    return LISTEN_GAP_S + ASK_S
+    """Seconds from one ask to the next while no song is found, however many answers without a song came before."""
+    return BUDGET_EVERY_S
 
 
 class Budget:
@@ -108,37 +110,43 @@ class Budget:
 
     def __init__(self, clock, size=BUDGET, every=BUDGET_EVERY_S):
         self.clock, self.size, self.every = clock, size, every
-        self.left = float(size)
-        self.at = clock()
+        self._base, self.at = float(size), clock()
         self.lock = threading.RLock()
         self.turns = {}  # who waits to send a routine clip -> when it last said so, in the order they came
 
-    def _refill(self):
-        now = self.clock()
-        self.left = min(self.size, self.left + (now - self.at) / self.every)
-        self.at = now
+    @property
+    def left(self):
+        """The requests there now: what there was when it last changed (at), refilled since. (Worked out from that
+        each time, never added up a little at each look: those additions' rounding put the clips off.)"""
+        return min(self.size, self._base + max(0.0, self.clock() - self.at) / self.every)
 
-    def _ahead(self, who):
-        """How many wait for their turn before who, who joins the line (or says it still waits)."""
+    @left.setter
+    def left(self, value):
+        self._base, self.at = float(value), self.clock()
+
+    def _ahead(self, who, peek=False):
+        """How many wait for their turn before who, who joins the line (or says it still waits); peek: only counted,
+        who isn't put in the line (all who are in it come before one that isn't)."""
         now = self.clock()
         for other, seen in list(self.turns.items()):
             if other is not who and now - seen > TURN_KEPT_S:
                 del self.turns[other]
+        if peek:
+            return list(self.turns).index(who) if who in self.turns else len(self.turns)
         self.turns[who] = now  # (its place stays: a dict keeps the order things were first put in)
         return list(self.turns).index(who)
 
-    def wait(self, need=1, who=None):
+    def wait(self, need=1, who=None, peek=False):
         """Seconds until this many requests are there (all of them at most), so one may go out (0: now). who: a
-        routine clip's sender, which waits for its turn among the others (each before it takes a request first)."""
+        routine clip's sender, which waits for its turn among the others (each before it takes a request first);
+        peek: the wait counted for who without putting it in the line (a countdown shown before its clip is due)."""
         with self.lock:
-            self._refill()
-            need = min(need, self.size) + (self._ahead(who) if who is not None else 0)
+            need = min(need, self.size) + (self._ahead(who, peek) if who is not None else 0)
             return 0.0 if self.left >= need - 1e-6 else (need - self.left) * self.every  # (a hair short: rounding)
 
     def take(self, need=1, who=None):
         """Take a request, if this many are there (and it's who's turn, having waited for it): whether it did."""
         with self.lock:
-            self._refill()
             if who is not None and next(iter(self.turns), None) is not who:
                 return False
             if self.left < min(need, self.size) - 1e-6:
@@ -251,6 +259,9 @@ class Tracker:
         self.known_at = -math.inf  # when the songs heard before were last looked through (the look's start)
         self.known_took = 0.0  # how long that look took
         self.known_for = None  # the ask_at of the clip that look was for (None: for none yet)
+        self.longer = False  # the next clip is LONGER_ASK_S (Shazam's last answer was no song), else ASK_S
+        self.clip_at = 0.0  # when the next clip is thought to go out (its sound is heard the clip's length before)
+        self.counting = False  # the countdown to that clip's start is shown (WAITING_STEP)
         self.mismatched = set()  # songs whose copies didn't line up once: a second time, they're given up on
         self.loaded = {}  # video id -> (sound, reduced), for a song that comes back
         self.asked_from = 0  # the stream sample the sound Shazam was last asked about began at
@@ -276,6 +287,8 @@ class Tracker:
             self.retry_wanted = False
             self._retry()
             return
+        if self.counting and not self.playing and self.clock() >= self._clip_due() - self._clip_s():
+            self._idle()  # the clip is being heard now
         if self.clock() < self.next_at:
             return
         if self.playing:
@@ -314,11 +327,37 @@ class Tracker:
             self._idle()
 
     def _idle(self):
-        """The step while nothing else is being done: following the song, or listening."""
+        """The step while nothing else is being done: following the song; or listening, while the clip Shazam is
+        asked about next is being heard, and before that counting down to it."""
+        self.counting = False
         if self.playing:
             self.on_step(LOST_STEP if self.misses else REMOVING_STEP)
+            return
+        wait = self._clip_due() - self._clip_s() - self.clock()
+        if wait >= 1:
+            self.counting = True
+            self.on_step(WAITING_STEP)
+            self.on_until(status.STEP, wait)
         else:
             self.on_step(LISTENING_STEP)
+
+    def _clip_due(self):
+        """When the next clip goes out as far as can be told now: at its time, but not before Shazam may be asked
+        again, nor, for a routine clip, before the budget has a request to spare for it after the tabs ahead of it
+        in line (counted, not joined: it joins only when it's due)."""
+        due = max(self.clip_at, self.shazam_after)
+        if self.routine:
+            due = max(due, self.clock() + self.budget.wait(2, self, peek=True))
+        return due
+
+    def _clip_s(self):
+        """Seconds of the stream the next clip for Shazam holds."""
+        return LONGER_ASK_S if self.longer else ASK_S
+
+    def _clip(self):
+        """(the next clip's sound, the stream index of its first sample), or (None, 0) with too little heard."""
+        sound, start = self.heard.latest(self._clip_s() * RATE)
+        return (sound, start) if sound is not None else self.heard.latest(ASK_S * RATE)
 
     def _check(self):
         """Is the song still where it's thought to be? Follows it when it moved; lets go when it's gone."""
@@ -422,6 +461,7 @@ class Tracker:
         playing = self.playing
         self.avoid = (playing.song.key, playing.video_id) if playing and playing.video_id else None
         self.round += 1
+        self.longer = False  # (a round of its own)
         self.loaded = {}
         self.unusable.clear()
         self.mismatched.clear()
@@ -513,7 +553,8 @@ class Tracker:
         is taken from the budget already)."""
         sound, sound_from = self.heard.latest(ASK_S * RATE)
         if sound is None:  # not enough heard yet: looked at again the moment there is
-            self.next_at = self.clock() + max(0.0, ASK_S * RATE - self.heard.total) / RATE
+            self.next_at = self.clip_at = self.clock() + max(0.0, ASK_S * RATE - self.heard.total) / RATE
+            self._idle()
             return
         now = self.clock()
         self.next_at = now + KNOWN_S
@@ -535,6 +576,7 @@ class Tracker:
             if not wait and not taken and not self._take(need, who):
                 wait = 1.0  # (another tab took it this instant)
             if wait > 0:
+                self.clip_at = after + wait
                 if not looked and not fresh and due_in <= lead:
                     self.known_for = self.ask_at  # this look was the clip's: it goes out as soon as it may
                 if self.known_for == self.ask_at:  # (or, kept waiting, after a look again in KNOWN_S)
@@ -547,12 +589,14 @@ class Tracker:
             self.next_at = self._next_look(after, listen_wait(), lead)
             if after - self.known_at < KNOWN_S:  # (a clip that waited went out without a look: the next isn't put off)
                 self.next_at = min(self.next_at, self.known_at + KNOWN_S)
-            sound, sound_from = self.heard.latest(ASK_S * RATE)  # the latest: the look may have taken a while
+            sound, sound_from = self._clip()  # the latest: the look may have taken a while
             self.asked_from = sound_from
+            self.clip_at = self.ask_at  # (also when Shazam can't be reached: asked again then)
+            self.counting = False
             self.on_step(ASKING_STEP)
             song = self.recognize(sound)
             self.limited = 0  # Shazam answered
-            self.routine = not song
+            self.routine = self.longer = not song
             if self.retry and not self.retry[1] and song != self.retry[0]:
                 self.retry = None  # the song that was tried enough isn't what plays now: afresh, should it come back
         if not song:
@@ -562,7 +606,7 @@ class Tracker:
         self.budget.leave(self)  # (no clip waits for its turn while a song is seen to: that may take a while)
         if song.key in self.unusable:
             self.on_problem(self.unusable[song.key])
-            self.ask_at = self.clock() + UNUSABLE_S  # still that song: Shazam needn't be asked again so soon
+            self.ask_at = self.clip_at = self.clock() + UNUSABLE_S  # still that song: Shazam needn't be asked again so soon
             self.routine = True  # (asked on and on while it plays: those asks leave the spare request too)
             self._idle()
             return
@@ -615,7 +659,7 @@ class Tracker:
         else:
             self.unusable[song.key] = status.problem("Not on YouTube", f"{song} isn't on YouTube Music or YouTube")
         self.on_problem(self.unusable[song.key])
-        self.ask_at = self.clock() + UNUSABLE_S
+        self.ask_at = self.clip_at = self.clock() + UNUSABLE_S
         self.routine = True
         self._idle()
 
@@ -681,13 +725,15 @@ class Tracker:
         """The song being taken out now, or None; with None, Shazam is asked what's next after wait s."""
         had = self.playing is not None
         self.playing, self.misses, self.retry, self.routine, self.known_for = playing, 0, None, False, None
+        self.longer = False  # (a song found or over: the next listening starts a round)
         self.playing_since, self.places = self.clock(), []
         self.budget.leave(self)
         # a song just over: the next one is asked about after a moment (none before: at once)
         self.ask_at = self.clock() + wait if had and not playing else 0.0
+        self.clip_at = self.ask_at
         self.next_at = self.clock() + (CHECK_S if playing else 0)
         self.on_state(status.FILTERING if playing else status.LISTENING)
-        self.on_step(REMOVING_STEP if playing else LISTENING_STEP)
+        self._idle()
 
 
 _WARM_UP = threading.Lock()  # tabs starting together would otherwise import the same modules at once (a deadlock)

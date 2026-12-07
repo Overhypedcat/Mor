@@ -1,13 +1,15 @@
 <p align="center"><img src="extension/icons/mor.svg" width="96" alt="Mor logo: a purple smiley"></p>
 
-# Mor: Twitch ad blocker, music remover and 1440p unlock for Firefox
+# Mor: Twitch ad blocker, music remover, loudness limiter and 1440p unlock for Firefox
 
-**Mor is a free, open-source Firefox extension for Twitch** with three features:
+**Mor is a free, open-source Firefox extension for Twitch** with four features:
 
 - **Twitch ad blocker**: blocks pre-roll and mid-roll ads on Twitch live streams. The stream keeps playing through
   the ad break, without a purple screen or a "commercial break in progress" pause.
 - **Music remover**: removes the music a streamer plays from the live stream's sound, so you hear their voice and the
   game without the songs.
+- **Ear condom**: a loudness limiter. Screams, alerts and loud moments are turned down to a limit you set, so
+  nothing on stream gets louder than that.
 - **1440p unlock**: plays Twitch's region-locked **1440p** (Enhanced Broadcasting, HEVC) streams through your own
   VPN, for the stream you're watching only.
 
@@ -53,9 +55,21 @@ FrankerFaceZ.
 - Switching channels doesn't use up Shazam's allowance: the first look on a new channel waits until the last ask is
   20 seconds old.
 - Twitch's player controls show what the filter is doing, next to Twitch's own buttons, in a few words as it happens:
-  "Listening", "Asking Shazam", "Downloading", "Lining up", "Removing song". What went wrong shows
-  in red; hover over it for the whole story.
+  "Listening in 12 s" (counting down to the next sound clip Shazam hears), "Listening" (while that clip is being
+  heard), "Asking Shazam", "Downloading", "Lining up", "Removing song" (hover over it for the song's name). What went
+  wrong shows in red; hover over it for the whole story.
 - A retry button beside that text looks for the song again when it isn't being removed.
+
+### Ear condom: no stream louder than your limit
+
+- Off until you switch it on in Mor's hub; then it works on every channel, with or without the music remover, and
+  needs nothing but the extension.
+- Wherever the stream's sound gets louder than your limit, it's turned down to the limit, and comes back up smoothly
+  once it's quieter again. Nothing goes silent: you still hear the scream or the alert, just not louder than the
+  limit. The sound is held back 5 thousandths of a second, so it's already turned down when a loud moment starts.
+- The hub shows how loud the stream has been over the last seconds, with your limit as a line across it and what
+  went over it marked; the slider under the graph moves the limit, and the sound follows at once.
+- It measures what you hear from Twitch: after Twitch's own volume slider, before Windows' volume.
 
 ### 1440p unlock: watch region-locked 1440p Twitch streams in Firefox
 
@@ -72,8 +86,12 @@ FrankerFaceZ.
 Mor's toolbar button opens its hub:
 
 - **Ad blocker**: on or off for all channels, and what it's doing in the stream you're watching: "Waiting for
-  stream", "No ads so far", "Blocking ads (720p)", how many ad breaks it has blocked, or what went wrong and why.
-- **Music filter**: on or off for the channel you're watching, what the filter is doing, and the retry button.
+  stream", "No ads so far", "Blocking ads (720p)", how many ad breaks it has blocked since Mor was installed (all
+  channels together), or what went wrong and why.
+- **Music filter**: on or off for the channel you're watching, what the filter is doing (with the name of the song
+  it's removing), and the retry button.
+- **Ear condom**: on or off for all channels; while it's on, the stream's loudness over the last seconds and the
+  slider for the limit.
 - A **report** button (a flag) beside the ad blocker's and the music filter's status: press it when one of them fails
   you, and Mor saves a report of that moment on your PC. The hub says where (`Mor\reports\...`); send that folder
   along with a problem report on GitHub.
@@ -130,8 +148,10 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
 
 1. The Twitch tab sends the stream's sound through an AudioWorklet (48 kHz) on its way to the speakers, and passes a
    copy of what it hears to the helper.
-2. Every 20 seconds, until a song is found, the helper sends about 5 seconds of that sound to Shazam, which names the
-   song (one allowance for all tabs and channels). Songs heard before are recognized on your PC from stored
+2. Every 20 seconds, until a song is found, the helper sends a clip of that sound to Shazam, which names the song
+   (one allowance for all tabs and channels). The first clip after a channel is opened, a song ends or the retry
+   button is pressed is 5 seconds long, so a song is named soon after it starts; each clip after an answer without a
+   song is 10 seconds long, so a song under talking or played quietly has more of a chance. Songs heard before are recognized on your PC from stored
    fingerprints, without asking Shazam. While the video stalls or an ad is covered, nothing is heard or sent.
 3. The helper finds the song's clean copy on YouTube Music (or YouTube), downloads it, and works out exactly where
    in the song the stream is.
@@ -142,6 +162,17 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    after the subtraction is turned down, frequency by frequency, as far as it's measured to leak there, so a voice
    over the song stays whole. When the stream moves in the song or the song ends, the helper notices and follows;
    when hardly anything comes out for 15 seconds, it tries another copy of the song.
+
+### The Ear condom
+
+1. The Twitch tab sends the stream's sound through a second AudioWorklet after the music filter (or alone, with the
+   filter off), on its way to the speakers.
+2. It measures the sound's loudness as the RMS of a 10-millisecond window, in dB of full scale, and holds the sound
+   back half that window, so each sample's loudness is known when it goes out.
+3. Over the limit, the sound is turned down by what it's over. The gain falls within a couple of milliseconds, stays
+   down a tenth of a second (so it doesn't pump between syllables) and rises back over a few tenths of a second, so
+   it never clicks.
+4. While the hub is open, the tab sends it the loudest level of each 50 milliseconds for the graph.
 
 ### The 1440p unlock
 
@@ -176,7 +207,8 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
   page's stream as the popout player, and `media-watch.js`, which notes what the player does with the stream for the
   log); `background/main.js` connects the
   tabs, the hub and the helper, puts the ad blocker in the way of each tab's playlists and does the 1440p unlock;
-  `hub/` is the toolbar popup.
+  `audio/guard-worklet.js` is the Ear condom's limiter; `hub/` is the toolbar popup (`guard-graph.js` draws the Ear
+  condom's graph).
 - `helper/`: the helper (Python). `mor_helper/musicfilter/` recognizes, fetches and lines up the songs (Shazam through
   `shazamio`, downloads through `yt-dlp`, decoding through PyAV, the signal work in NumPy); `mor_helper/unlock.py` and
   `vpn.py` ask Twitch through the tunnel (`streamlink`, `wireproxy`). `launcher/MorHelper.cs` is the small program
@@ -190,7 +222,7 @@ The song removal in the tab is tested sample for sample against the helper's Pyt
 Everything Mor keeps stays on your PC. There's no Mor account, no Mor server, no analytics and no telemetry. The full
 [privacy policy](PRIVACY.md) says what goes where.
 
-- **What goes out to the internet**: short clips of the stream's sound (about 5 seconds) to Shazam to name the song;
+- **What goes out to the internet**: short clips of the stream's sound (5 or 10 seconds) to Shazam to name the song;
   searches and song downloads from YouTube Music and YouTube; and requests to Twitch, among them the ad blocker's
   asks for the stream's ad-free copies, which carry the same login and client details the Twitch page sends Twitch.
   Nothing else.
@@ -204,12 +236,12 @@ Everything Mor keeps stays on your PC. There's no Mor account, no Mor server, no
   oldest removed first), the tunnel program in `%LOCALAPPDATA%\Mor\bin`, a short helper log in
   `%LOCALAPPDATA%\Mor\helper.log`, what the ad blocker did in the streams you watched in
   `%LOCALAPPDATA%\Mor\adblock.log` (a few MB at most), the last 20 clips of stream sound that Shazam couldn't name in
-  `%LOCALAPPDATA%\Mor\unnamed` (about 10 MB at most), and the reports you save from the hub in
+  `%LOCALAPPDATA%\Mor\unnamed` (about 20 MB at most), and the reports you save from the hub in
   `%LOCALAPPDATA%\Mor\reports` (the latest 20, a music filter's with a minute of the stream's sound). Mor sends none
   of these anywhere.
 - **Permissions the extension asks for**: Twitch's sites (to hear and filter the player's sound, and to read and
   rewrite its playlists), proxy (to send only that tab's Twitch video through the VPN), cookies (to read the Twitch login cookie),
-  native messaging (to talk to the helper), and storage (your on/off choices).
+  native messaging (to talk to the helper), and storage (your on/off choices and the Ear condom's limit).
 
 ## Requirements and installation
 

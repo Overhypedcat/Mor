@@ -7,7 +7,7 @@ telemetry. Its developer receives nothing from you.
 ## What is sent out, and to whom
 
 - **Shazam (Apple):** to name the song a streamer is playing, Mor sends short clips of the Twitch stream's sound,
-  about 5 seconds each, at most a few a minute while the music filter is on, and none while a song it already knows
+  5 or 10 seconds each, at most a few a minute while the music filter is on, and none while a song it already knows
   is being removed. Only the stream's sound is sent: nothing about you, your PC or your browsing. Shazam's own privacy
   policy applies to what it receives.
 - **YouTube Music and YouTube (Google):** to remove a song, Mor searches for it by its name and artist and downloads
@@ -33,10 +33,12 @@ Nothing else is sent anywhere.
 - **The helper's log:** what the music filter did, step by step (`%LOCALAPPDATA%\Mor\helper.log`, a few MB at most),
   for you to read or to send along with a problem report if you choose to.
 - **Clips Shazam couldn't name:** the last 20 of the short clips of the stream's sound that Shazam had no song for,
-  kept in `%LOCALAPPDATA%\Mor\unnamed` (about 10 MB at most; the oldest are removed first), so a song the filter
+  kept in `%LOCALAPPDATA%\Mor\unnamed` (about 20 MB at most; the oldest are removed first), so a song the filter
   missed can be looked into. They are never sent anywhere again.
-- **Your choices:** which channels you switched the music filter on for, and whether the ad blocker and the 1440p
-  unlock are on, kept in Firefox's storage for the extension.
+- **Your choices:** which channels you switched the music filter on for, whether the ad blocker, the Ear condom and
+  the 1440p unlock are on, and the Ear condom's limit, kept in Firefox's storage for the extension, with the number
+  of ad breaks blocked so far (a count, nothing about which streams). The Ear condom's
+  measure of the stream's loudness only goes from the Twitch tab to Mor's hub while it's open, and isn't kept.
 - **The ad blocker's log:** what it did in the streams you watched (channel names, playlist addresses, what was
   blocked, and how Twitch's player handled the stream), kept in `%LOCALAPPDATA%\Mor\adblock.log` (a few MB at most;
   the oldest part is removed first), for you to read or to send along with a problem report if you choose to. It is

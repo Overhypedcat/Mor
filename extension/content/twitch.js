@@ -1,6 +1,7 @@
 // Mor in a Twitch tab: tells the background which channel's live stream the page shows, shows the ad blocker's
 // banner on the player, and, with the music filter on for that channel, sends the player's sound through the
-// filter (audio/filter-worklet.js) on its way to the speakers. Each stream (a new channel, a new player) is a fresh filter, as each stream starts with nothing
+// filter (audio/filter-worklet.js) on its way to the speakers, and with the Ear condom on, through its limiter
+// (audio/guard-worklet.js) after that. Each stream (a new channel, a new player) is a fresh filter, as each stream starts with nothing
 // learned. Off, the sound goes straight through as Twitch plays it.
 "use strict";
 
@@ -21,10 +22,17 @@
   let frameLost = false; // the page removed that frame after its context had run: only a reload helps
   let scope = null; // the window the context is of (the page's, or the frame's): its nodes are made there
   let tryAt = 0; // the sound couldn't start: not tried again before this time (a click tries at once)
+  let startFailures = 0; // ...and how many times in a row it couldn't: each wait twice the last, up to 15 s
+  const START_AGAIN_MAX_MS = 15000; // (and maybe at once when a speaker or headphones connect: devicechange below)
   let moduleReady = null;
   const sources = new WeakMap(); // video -> its MediaElementAudioSourceNode (one per element, ever)
   let video = null; // the player's video element the sound is taken from
   let node = null; // the filter's AudioWorkletNode, while on
+  // the Ear condom (one setting for all of Twitch, in storage): {on, db (the limit)}, and its AudioWorkletNode
+  const GUARD_DB = -6; // (measured: a stream's ordinary sound at Twitch's full volume peaks around -12 dB)
+  let guard = { on: false, db: GUARD_DB };
+  let guardNode = null;
+  const watchers = new Set(); // the hub's graphs watching its levels (ports)
   let sid = null;
   let copy = null; // a song's copy on its way: {id, length, buffer, got, parts}
   let audioProblem = null;
@@ -115,7 +123,8 @@
       scope = frame.contentWindow;
     }
     context = new scope.AudioContext({ sampleRate: 48000 });
-    moduleReady = context.audioWorklet.addModule(browser.runtime.getURL("audio/filter-worklet.js"));
+    moduleReady = Promise.all(["audio/filter-worklet.js", "audio/guard-worklet.js"]
+      .map((file) => context.audioWorklet.addModule(browser.runtime.getURL(file))));
   }
 
   async function ready() {
@@ -148,40 +157,59 @@
     return sources.get(v);
   }
 
-  async function startFilter(v) {
-    if (!(await ready())) {
-      tryAt = Date.now() + START_AGAIN_MS;
-      return;
+  // The video's sound through the filter and the Ear condom, as they're on, to the speakers.
+  function wire() {
+    const source = sourceOf(video);
+    source.disconnect();
+    const outlet = guardNode || context.destination;
+    if (node) {
+      node.disconnect();
+      source.connect(node).connect(outlet);
+    } else {
+      source.connect(outlet);
     }
+    if (guardNode) {
+      guardNode.disconnect();
+      guardNode.connect(context.destination);
+    }
+  }
+
+  // A video Mor no longer takes the sound of: straight through, as Twitch plays it.
+  function release(v) {
+    const source = v && context && sources.get(v);
+    if (source) {
+      source.disconnect();
+      source.connect(context.destination);
+    }
+  }
+
+  // The sound taken from this video from now on (the same, a new one, or none: null).
+  function takeFrom(v) {
+    if (v !== video) release(video);
+    video = v;
+    if (v) wire();
+  }
+
+  function startFilter(v) {
     if (!wanted || channel === null || v !== playerVideo()) return; // changed while getting ready
     stopFilter();
-    const source = sourceOf(v);
-    source.disconnect();
-    video = v;
     sid = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     node = new scope.AudioWorkletNode(context, "mor-filter", { numberOfInputs: 1, numberOfOutputs: 1,
       outputChannelCount: [2] });
     const mine = sid;
     node.port.onmessage = (event) => fromWorklet(mine, event.data);
     stalled = false;
+    takeFrom(v);
     tellPaused();
-    source.connect(node).connect(context.destination);
     tell({ type: "filter-start", sid });
   }
 
   // The same channel's stream in another video element (an ad blocker swapping or reloading the player): the
   // filter carries on with it, the song it's taking out and what it learned of the streamer's sound included. It
-  // finds the song's new place in the copy it has; Shazam is only asked when the song isn't anywhere in it.
-  function moveFilter(v) {
-    const before = sources.get(video);
-    if (before) {
-      before.disconnect();
-      before.connect(context.destination);
-    }
-    const source = sourceOf(v);
-    source.disconnect();
-    source.connect(node);
-    video = v;
+  // finds the song's new place in the copy it has; Shazam is only asked when the song isn't anywhere in it. (The Ear
+  // condom moves with it.)
+  function moveTo(v) {
+    takeFrom(v);
     stalled = false;
     tellPaused();
   }
@@ -192,18 +220,105 @@
     copy = null;
     if (node) {
       node.port.onmessage = null;
+      node.port.postMessage({ type: "stop" });
       node.disconnect();
       node = null;
     }
-    if (video && context) {
-      const source = sources.get(video);
-      if (source) {
-        source.disconnect();
-        source.connect(context.destination); // straight through, as Twitch plays it
-      }
-    }
-    video = null;
+    if (video && context) takeFrom(guardNode ? video : null);
+    else video = null;
   }
+
+  // The video the Ear condom alone takes the sound of: the stream being watched in one of Twitch's own players
+  // (the main one, the small one in the corner of another page, the popout, the mobile site's), never a bigger
+  // preview or the front page's carousel; while none plays, the one it has.
+  const GUARD_PLAYERS = /^(site|popout|mobile|embed)/;
+  function guardVideo() {
+    const videos = pageVideos();
+    const pick = videos.filter((v) => v.playing && GUARD_PLAYERS.test(v.type || ""))
+      .reduce((best, v) => (!best || v.area > best.area ? v : best), null);
+    if (pick) return pick.video;
+    return video && videos.some((v) => v.video === video) ? video : null;
+  }
+
+  // Whether a video's sound can be taken without it going silent: Firefox gives an AudioContext only silence for a
+  // video played straight from another site (Twitch's clips may be), and that video stays silent until the page is
+  // loaded again. Streams and videos play from the page's own MediaSource (blob:).
+  function capturable(v) {
+    const src = v.currentSrc || "";
+    if (!src || src.startsWith("blob:") || v.crossOrigin) return true;
+    try {
+      return new URL(src, location.href).origin === new URL(location.href).origin;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // What keeps the Ear condom from working in this tab, or null; and what else the hub's card should say of it
+  // (a note: "Starting", "Stream muted"), or null.
+  let guardProblem = null;
+  let guardNote = null;
+  function setGuardProblem(text) {
+    if (text === guardProblem) return;
+    guardProblem = text;
+    tell({ type: "guard", problem: guardProblem, note: guardNote });
+  }
+  function setGuardNote(text) {
+    if (text === guardNote) return;
+    guardNote = text;
+    tell({ type: "guard", problem: guardProblem, note: guardNote });
+  }
+
+  function startGuard(v) {
+    // (changed while getting ready: chosen as tick chooses it)
+    if (!guard.on || v !== (wanted && channel !== null ? playerVideo() : guardVideo())) return;
+    const options = { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
+      processorOptions: { limitDb: guard.db } };
+    // (made in the page's window: an object of the content script's can't be cloned into it as it is)
+    guardNode = new scope.AudioWorkletNode(context, "mor-guard",
+      typeof cloneInto === "function" ? cloneInto(options, scope) : options);
+    const mine = guardNode;
+    guardNode.port.onmessage = (event) => {
+      if (mine !== guardNode || event.data.type !== "level") return;
+      for (const watcher of watchers) {
+        try { watcher.postMessage(event.data); } catch (error) { watchers.delete(watcher); } // (the hub closed)
+      }
+      if (!watchers.size) guardNode.port.postMessage({ type: "watch", on: false });
+    };
+    guardNode.port.postMessage({ type: "watch", on: watchers.size > 0 });
+    takeFrom(v);
+  }
+
+  function stopGuard() {
+    if (!guardNode) return;
+    guardNode.port.onmessage = null;
+    guardNode.port.postMessage({ type: "stop" });
+    guardNode.disconnect();
+    guardNode = null;
+    if (video && context) takeFrom(node ? video : null);
+  }
+
+  // the Ear condom's setting, as stored (the hub sets it), and the hub's graph watching it
+  function setGuard(stored) {
+    const db = typeof stored.guardDb === "number" ? stored.guardDb : guard.db;
+    guard = { on: stored.guardOn === undefined ? guard.on : Boolean(stored.guardOn), db };
+    if (guardNode) guardNode.port.postMessage({ type: "limit", db });
+    tick();
+  }
+  browser.storage.local.get(["guardOn", "guardDb"]).then(setGuard, () => {});
+  browser.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !(changes.guardOn || changes.guardDb)) return;
+    setGuard({ guardOn: changes.guardOn ? changes.guardOn.newValue : undefined,
+      guardDb: changes.guardDb ? changes.guardDb.newValue : undefined });
+  });
+  browser.runtime.onConnect.addListener((watcher) => {
+    if (watcher.name !== "mor-levels") return;
+    watchers.add(watcher);
+    if (guardNode) guardNode.port.postMessage({ type: "watch", on: true });
+    watcher.onDisconnect.addListener(() => {
+      watchers.delete(watcher);
+      if (guardNode) guardNode.port.postMessage({ type: "watch", on: watchers.size > 0 });
+    });
+  });
 
   function fromWorklet(mine, message) {
     if (mine !== sid) return;
@@ -278,6 +393,7 @@
     }
     return {
       url: location.href, channel, filterWanted: wanted, sid, audioProblem, filterState, ads,
+      guard: { ...guard, running: Boolean(guardNode), watchers: watchers.size },
       sound: { context: context ? context.state : null, rate: context ? context.sampleRate : null, ran, couldnt,
         inFrame: Boolean(frame), frameLost, filterNode: Boolean(node),
         copy: copy ? { id: copy.id, got: copy.got, parts: copy.parts } : null,
@@ -304,31 +420,64 @@
     if (ran && frame && !frame.isConnected && !frameLost) {
       // (nothing can be done from here: the videos' sound is tied to the context of the frame that's gone)
       frameLost = true;
-      stopFilter();
       setAudioProblem("Reload the page | The page removed what Mor plays the stream's sound through: load the "
         + "page again to hear the stream and filter it");
+      // (the nodes are of the frame that's gone: undoing them may throw, which mustn't keep the above from being said)
+      try { stopFilter(); } catch (error) { sid = null; node = null; video = null; }
+      try { stopGuard(); } catch (error) { guardNode = null; video = null; }
     }
     if (frameLost) return;
-    if (!wanted || channel === null) {
-      if (sid) stopFilter();
+    const filtering = wanted && channel !== null;
+    if (!filtering && sid) stopFilter();
+    if (!guard.on && guardNode) stopGuard();
+    if (!guard.on) {
+      setGuardProblem(null);
+      setGuardNote(null);
+    }
+    if (!filtering && !guard.on) {
+      if (audioProblem && !sid) setAudioProblem(null); // (nothing waits for the sound to start any more)
+      tryAt = 0; // (switched on again later: tried at once)
+      startFailures = 0;
       return;
     }
-    const v = playerVideo();
+    // (with the filter on, its channel page's player, as ever; the Ear condom alone follows the watched stream)
+    const v = filtering ? playerVideo() : guardVideo();
     if (!v) return;
-    if (v === video && sid) return;
-    if (sid && node) {
-      moveFilter(v);
+    if (!filtering && !capturable(v)) {
+      if (guardNode) stopGuard();
+      setGuardProblem("Not on this video | Firefox doesn't let Mor hear a video played straight from another site, "
+        + "as this one is: its sound isn't turned down");
       return;
     }
+    if (guard.on) setGuardProblem(null);
+    // (said in the hub, not a problem: why its graph stands at the bottom)
+    const mutedByViewer = v.muted || v.volume === 0;
+    setGuardNote(guard.on && mutedByViewer && !(silenced && silenced.video === v) ? "Stream muted" : null);
+    if (video && v !== video && (sid || guardNode)) moveTo(v);
+    const needFilter = filtering && !sid;
+    const needGuard = guard.on && !guardNode;
+    if (!needFilter && !needGuard) return;
     if (starting || Date.now() < tryAt) return;
     starting = true;
+    if (needGuard && !audioProblem) setGuardNote("Starting");
     try {
-      await startFilter(v);
+      if (!(await ready())) {
+        startFailures += 1;
+        tryAt = Date.now() + Math.min(START_AGAIN_MS * 2 ** (startFailures - 1), START_AGAIN_MAX_MS);
+        return;
+      }
+      startFailures = 0;
+      // (asked again: either may have been switched off during the wait)
+      if (needFilter && wanted && channel !== null && !sid) startFilter(v);
+      if (needGuard && guard.on && !guardNode) startGuard(v);
+      if (guardNote === "Starting") setGuardNote(null);
     } catch (error) {
       setAudioProblem(`No stream sound | Mor couldn't reach the stream's sound: ${error.message}`);
-      tryAt = Date.now() + START_AGAIN_MS;
+      startFailures += 1;
+      tryAt = Date.now() + Math.min(START_AGAIN_MS * 2 ** (startFailures - 1), START_AGAIN_MAX_MS);
     } finally {
       starting = false;
+      if (guardNote === "Starting" && !guardNode) setGuardNote(null); // (what kept it from starting is said)
     }
   }
 
@@ -350,10 +499,17 @@
   for (const kind of ["pointerdown", "keydown"]) {
     document.addEventListener(kind, () => { if (audioProblem) startAgain(); }, true);
   }
+  // a speaker or headphones connecting (Bluetooth earbuds) may be told here, and the sound's start tried again at
+  // once (Firefox may not tell it without a microphone permission: the tries every few seconds find it then)
+  try {
+    navigator.mediaDevices.addEventListener("devicechange", () => { if (audioProblem) startAgain(); });
+  } catch (error) { /* no device events here: the tries every few seconds still find it */ }
 
   // the music filter's row in Twitch's player controls, on a channel's live stream
   function showRow() {
-    const v = channel ? playerVideo() : null;
+    // (with only the Ear condom on, the row shows only to say what keeps the sound from starting)
+    const guardSays = guard.on && Boolean(audioProblem);
+    const v = channel ? playerVideo() : guardSays ? guardVideo() : null;
     const container = v && v.closest(".video-player__container");
     const controls = container && container.querySelector(".player-controls");
     const group = controls && controls.querySelector(".player-controls__right-control-group");
@@ -363,18 +519,23 @@
     }
     row.place(group);
     // (the retry button works with the filter started, and on a sound that couldn't start)
-    row.update({ on: wanted, filter: filterState, audio: audioProblem, running: Boolean(sid || (audioProblem && !frameLost)) });
+    row.update({ on: (wanted && channel !== null) || guardSays, filter: filterState, audio: audioProblem, running: Boolean(sid || (audioProblem && !frameLost)) });
   }
 
   // the ad blocker's banner, at the top left of the player it's blocking an ad in
   // The video of the stream being watched (Mor.streamVideo), or null.
   function watchedVideo() {
-    return Mor.streamVideo([...document.querySelectorAll("video")].map((video) => {
+    return Mor.streamVideo(pageVideos());
+  }
+
+  // The page's videos as Mor.streamVideo and guardVideo weigh them: [{video, area, playing, type}].
+  function pageVideos() {
+    return [...document.querySelectorAll("video")].map((video) => {
       const r = video.getBoundingClientRect();
       const player = video.closest("[data-a-player-type]");
       return { video, area: r.width * r.height, playing: !video.paused && video.readyState >= 2,
         type: player ? player.getAttribute("data-a-player-type") : null };
-    }));
+    });
   }
 
   // and its cover over an ad that no copy could replace: black, the time left in the middle, the ad's sound off

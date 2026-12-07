@@ -29,12 +29,12 @@ function fakePort(name, sender) {
   return port;
 }
 
-function load({ cookie = "tok", nativeFails = false, nativeMissing = false } = {}) {
+function load({ cookie = "tok", nativeFails = false, nativeMissing = false, saved = {} } = {}) {
   const opened = [];
   const natives = [];
   const filters = [];
   const reloaded = [];
-  const stored = {};
+  const stored = { ...saved };
   const browser = {
     storage: { local: { get: async () => ({ ...stored }), set: async (v) => Object.assign(stored, v) },
       onChanged: event() },
@@ -545,8 +545,8 @@ const OTHER_1080 = "https://euc1.playlist.ttvnw.net/v1/playlist/site-1080.m3u8";
 
 // A tab watching a stream with the unlock off, and Twitch answering the ad blocker's asks for the stream as the
 // 'site' player type with an ad-free one.
-async function watching() {
-  const m = load();
+async function watching(saved = {}) {
+  const m = load({ saved });
   await m.ask({ type: "toggle-unlock", tabId: 1 });
   const port = m.tab(1, "someone");
   m.fetch = async (url, init) => {
@@ -1243,4 +1243,26 @@ test("a page the switch can't be written into still loads again", async () => {
   m.browser.tabs.executeScript = () => new Promise(() => { /* never answers */ });
   await m.ask({ type: "toggle-adblock", tabId: 1 });
   same(m.reloaded, [1]);
+});
+
+test("the ad blocker: the hub counts the breaks blocked since Mor was installed, kept across restarts", async () => {
+  const { m } = await watching({ breaksBlocked: 41 });
+  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
+  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llaa", true));
+  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 110, "llll", false));
+  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 112, "llll", false)); // two clean: the break is over
+  assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).ads.breaks, 42);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(m.stored.breaksBlocked, 42);
+});
+
+test("the Ear condom's card is about the Twitch tab the hub was opened on, else the channel tab", async () => {
+  const m = load();
+  m.tab(1, "someone");
+  const vod = m.tab(3, null); // a video or clip: no live channel
+  vod.onMessage.fire({ type: "guard", problem: null, note: "Stream muted" });
+  same((await m.ask({ type: "hub-state", tabId: 3 })).guard, { tabId: 3, problem: null, note: "Stream muted" });
+  assert.strictEqual((await m.ask({ type: "hub-state", tabId: 9 })).guard.tabId, 1); // opened on a tab not Twitch's
+  vod.onMessage.fire({ type: "audio", problem: "Click the stream | after a click" });
+  assert.strictEqual((await m.ask({ type: "hub-state", tabId: 3 })).guard.problem, "Click the stream | after a click");
 });

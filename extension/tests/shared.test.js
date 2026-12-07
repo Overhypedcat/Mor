@@ -119,9 +119,19 @@ test("what the music filter's text on the player says: a few words, in real time
   assert.deepStrictEqual(said({}), { text: "Listening", problem: false, detail: null });
   assert.deepStrictEqual(said({ state: "filtering" }), { text: "Removing song", problem: false, detail: null });
   assert.deepStrictEqual(said({ step: "Downloading" }), { text: "Downloading", problem: false, detail: null });
+  // the song's name only while it's being removed, for the tooltip and the hub; never in the text itself
+  assert.deepStrictEqual(said({ state: "filtering", step: "Removing song", playing: "Artist - Title" }),
+    { text: "Removing song", problem: false, detail: "Artist - Title" });
+  assert.deepStrictEqual(said({ state: "filtering", playing: "Artist - Title" }),
+    { text: "Removing song", problem: false, detail: "Artist - Title" });
+  assert.strictEqual(said({ state: "filtering", step: "Lost sync, searching", playing: "Artist - Title" }).detail, null);
+  assert.strictEqual(said({ state: "filtering", step: "Removing song", playing: "A - B", problem: "No match yet | x" }).detail, "x");
   // a countdown: whole seconds left, then just the words once it's over
   assert.strictEqual(said({ step: "Resting", stepUntil: 53500 }).text, "Resting 53 s");
   assert.strictEqual(said({ step: "Resting", stepUntil: 53500 }, null, 60000).text, "Resting");
+  // the countdown to the next clip Shazam hears, and once it's run out, what's done then
+  assert.strictEqual(said({ step: "Listening in", stepUntil: 13200 }).text, "Listening in 13 s");
+  assert.strictEqual(said({ step: "Listening in", stepUntil: 13200 }, null, 14000).text, "Listening");
   // a problem: its few words in front, the whole story kept for the tooltip and the hub
   assert.deepStrictEqual(said({ step: "x", problem: "Shazam unreachable | Shazam couldn't be asked: timeout" }),
     { text: "Shazam unreachable", problem: true, detail: "Shazam couldn't be asked: timeout" });

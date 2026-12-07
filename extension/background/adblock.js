@@ -383,12 +383,14 @@ const MorAdblock = (() => {
     // clock: () -> ms; timers: {setTimeout, clearTimeout}; log: (text) -> void
     // changed: () -> void, called when what status() says may have changed
     // detailed: () -> whether every playlist asked for and handed out gets a line in the log (for problem reports)
-    constructor({ http, clock = () => Date.now(), log = () => {}, changed = () => {},
+    // blocked: () -> void, called once for each ad break blocked (the hub's count since Mor was installed)
+    constructor({ http, clock = () => Date.now(), log = () => {}, changed = () => {}, blocked = () => {},
       // (a browser's timers only work called as its own, not as this object's)
       timers = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (timer) => clearTimeout(timer) },
       detailed = () => false, deviceId = randomDeviceId(), restart = () => {}, pageHeaders = () => ({}),
       prewarm = true }) {
       this.detailed = detailed;
+      this.blocked = blocked;
       // pageHeaders: () -> the headers of the page's own asks to Twitch's GQL (its device id, client version and
       // session, integrity and, logged in, Authorization), sent with Mor's token asks too: with them Twitch hands
       // out fewer copies with ads (Purple AdBlock, findings 2026-10-08-page-gql-headers, 2026-11-27-logged-in-backups)
@@ -593,6 +595,7 @@ const MorAdblock = (() => {
       } else {
         this.activity = BREAK_OVER;
         this.breaks += 1;
+        this.blocked();
       }
       this.problems.delete("backups"); // (it was this break's)
       this.changed();

@@ -168,11 +168,15 @@ const Mor = (() => {
 
   function counted(text, until, now) {
     const left = secondsLeft(until, now);
-    return left > 0 ? `${text} ${left} s` : text;
+    if (left > 0) return `${text} ${left} s`;
+    // a countdown to a step ('Listening in 3 s'), run out a moment before the helper says the step itself
+    return text.endsWith(" in") ? text.slice(0, -3) : text;
   }
 
-  // What the music filter says, on the player and in the hub, in a few words: what went wrong, else what it's
-  // doing, counting down what has a known end. detail: a problem's whole story (the tooltip, the hub), else null.
+  // What the music filter says, on the player and in the hub, in a few words (never a song's name): what went wrong,
+  // else what it's doing, counting down what has a known end. detail (the pill's tooltip, the line under it in the
+  // hub): a problem's whole story, or the song's name while it's being removed (user's choice, 2026-12-08), else
+  // null.
   function rowText(on, filter, audioProblem, now = Date.now()) {
     if (!on) return { text: "Off", problem: false, detail: null };
     const f = filter || {};
@@ -182,8 +186,9 @@ const Mor = (() => {
       const text = audioProblem ? short : counted(short, f.problemUntil, now);
       return { text, problem: true, detail: detail || null };
     }
-    if (f.step) return { text: counted(f.step, f.stepUntil, now), problem: false, detail: null };
-    return { text: f.state === "filtering" ? "Removing song" : "Listening", problem: false, detail: null };
+    const text = f.step ? counted(f.step, f.stepUntil, now) : f.state === "filtering" ? "Removing song" : "Listening";
+    // the song's name, while it's being removed: the pill's tooltip, the line under it in the hub
+    return { text, problem: false, detail: text === "Removing song" && f.playing ? f.playing : null };
   }
 
   // What the ad blocker says in the hub: what went wrong (a few words, the whole story under them), else what it's

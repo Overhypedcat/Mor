@@ -184,9 +184,10 @@ class TrackerTests(unittest.TestCase):
     def setUp(self):
         # these follow the pipeline with 5 s asked about (the sound fed below is cut to that); how much Shazam
         # hears, and the wait before the next song, have tests of their own (TimingTests)
-        patch = mock.patch.object(relay, "ASK_S", 5)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for name in ("ASK_S", "LONGER_ASK_S"):
+            patch = mock.patch.object(relay, name, 5)
+            patch.start()
+            self.addCleanup(patch.stop)
         rng = np.random.default_rng(5)
         self.song = (rng.normal(0, 0.2, (2, 40 * RATE)) * 32767 / 4).astype(np.int16)
         self.now = 0.0
@@ -473,7 +474,7 @@ class TrackerTests(unittest.TestCase):
         self.recognized = songs.RateLimited("Shazam is getting too many requests")
         self.hear(10, 9)
         self.step(0)
-        self.assertEqual(steps, ["Asking Shazam", "Listening"])  # the problem is shown, and nothing pretends to ask
+        self.assertEqual(steps, ["Asking Shazam", "Listening in"])  # the problem is shown, and nothing pretends to ask
 
     def test_known_songs_are_checked_out_loud_then_back_to_listening(self):
         steps = []
@@ -482,11 +483,12 @@ class TrackerTests(unittest.TestCase):
         self.library.before = [(self.recognized, "right", "nowhere")]  # (an unreadable print: passed over)
         self.hear(10, 9)
         self.step(0)
-        self.assertEqual(steps, ["Checking known songs", "Asking Shazam", "Listening"])
+        self.assertEqual(steps, ["Checking known songs", "Asking Shazam", "Listening in"])
         self.hear(19, 8)
         self.step(relay.KNOWN_S)  # between asks the songs heard before are still looked for, locally
-        self.assertEqual(steps[-2:], ["Checking known songs", "Listening"])
-        self.assertEqual(self.untils, [])  # nothing counted down: it doesn't rest
+        self.assertEqual(steps[-2:], ["Checking known songs", "Listening in"])
+        # (counted down to the next clip, never a rest)
+        self.assertEqual(self.untils, [("step", relay.listen_wait() - 5), ("step", relay.listen_wait() - 5 - relay.KNOWN_S)])
 
     def test_follows_the_song_when_it_jumps(self):
         # the streamer skipped ahead, or their version of the song is arranged differently from the copy
@@ -706,9 +708,9 @@ class TrackerTests(unittest.TestCase):
         self.assertGreater(len(gaps), 30)  # ten minutes and more of it
         self.assertEqual(set(gaps), {relay.BUDGET_EVERY_S})  # the budget's own rate, on and on
         self.assertEqual(relay.listen_wait(), relay.BUDGET_EVERY_S)
-        self.assertEqual(relay.LISTEN_GAP_S + relay.ASK_S, relay.BUDGET_EVERY_S)
         self.assertNotIn("Resting", steps)
-        self.assertEqual(self.untils, [])
+        self.assertEqual({which for which, _ in self.untils}, {relay.status.STEP})  # the countdowns to each clip
+        self.assertTrue(all(seconds <= relay.BUDGET_EVERY_S for _, seconds in self.untils))
 
     def test_a_retry_while_listening_asks_shazam_at_once_with_the_spare_request(self):
         asked = []
@@ -735,7 +737,8 @@ class TrackerTests(unittest.TestCase):
         self.tracker.budget.left = 0.0  # the spare and what had refilled were spent (a retry, a song lost)
         self.step(1)  # its clip is due, and Shazam can't be asked for a while yet
         self.assertEqual(len(asked), 1)
-        self.assertEqual(steps[-1], "Listening")
+        self.assertEqual(steps[-1], "Listening in")  # counting down to when it can be
+        self.assertEqual(self.untils[-1][0], relay.status.STEP)
         self.assertEqual(self.problems[-1], None)
         self.step(relay.BUDGET_EVERY_S)
         self.assertEqual(len(asked), 1)  # one request is back, but it's the spare: a routine clip leaves it
@@ -948,7 +951,7 @@ class TrackerTests(unittest.TestCase):
         # tried at once and twice more without Shazam, then only when Shazam, asked at its usual time, names it again
         self.assertEqual(tried, [0, 6, 12, 20, 40, 60])
         self.assertEqual(asked, [0, 20, 40, 60])
-        self.assertEqual(steps[-1], "Listening")  # not "Retrying" on and on
+        self.assertEqual(steps[-1], "Listening in")  # not "Retrying" on and on: counting down to Shazam's next ask
         self.assertGreaterEqual(self.tracker.budget.left, 1 - 1e-6)  # those asks leave the spare
         self.recognized = Song("next", "Next", "Artist")  # another song starts
         self.library.ids = []
@@ -1111,16 +1114,75 @@ class TimingTests(unittest.TestCase):
         self.tracker.look()
         self.assertEqual(self.sent, [5 * RATE])
 
-    def test_no_music_asks_again_on_five_seconds_every_twenty_seconds(self):
+    def test_no_music_asks_on_five_seconds_then_ten_every_twenty_seconds(self):
         asked = []  # (when, the stream sample the sound sent began at)
-        self.tracker.recognize = lambda sound: asked.append((self.now, self.heard.total - len(sound)))
+        lengths = []
+        self.tracker.recognize = lambda sound: (asked.append((self.now, self.heard.total - len(sound))),
+                                                lengths.append(len(sound) / RATE), None)[-1]
         for _ in range(80 * 2):  # 80 s of the stream, half a second at a time, looked at as it comes
             self.heard.add(np.zeros(RATE // 2, np.float32))
             self.now += 0.5
             self.tracker.look()
         # as soon as there are 5 s, then each 20 s: a song is wholly in a clip 25 s after it starts at most
         self.assertEqual([when for when, _ in asked], [5.0, 25.0, 45.0, 65.0])
-        self.assertEqual([at / RATE for _, at in asked[:2]], [0.0, 20.0])  # 5 s, a 15 s gap, the next 5 s
+        self.assertEqual(lengths, [5.0, 10.0, 10.0, 10.0])  # the round's first clip short, the rest longer
+        self.assertEqual([at / RATE for _, at in asked[:3]], [0.0, 15.0, 35.0])  # all new sound each time
+
+    def test_a_new_round_starts_on_five_seconds(self):
+        self.heard.add(np.zeros(12 * RATE, np.float32))
+        self.tracker.look()  # no song
+        self.now += relay.listen_wait()
+        self.tracker.look()
+        self.assertEqual(self.sent, [5 * RATE, 10 * RATE])
+        self.tracker.playing = mock.Mock()  # a song was being taken out...
+        self.tracker._set(None)  # ...and it's over: a new round
+        self.tracker.budget.left = relay.BUDGET
+        self.tracker.look()
+        self.assertEqual(self.sent[-1], 5 * RATE)
+        self.now += relay.listen_wait()
+        self.tracker.retry_soon()  # a retry is a round of its own too
+        self.tracker.look()
+        self.assertEqual(self.sent[-1], 5 * RATE)
+
+    def test_the_countdown_waits_for_a_refusal_and_for_tabs_ahead_in_line(self):
+        steps = []
+        self.tracker.on_step = steps.append
+        self.tracker.recognize = mock.Mock(side_effect=songs.RateLimited("Shazam is getting too many requests"))
+        self.heard.add(np.zeros(5 * RATE, np.float32))
+        self.tracker.look()  # refused: left alone a minute
+        self.assertEqual(steps[-1], "Listening in")
+        self.assertEqual(self.untils[-1], (relay.status.STEP, relay.LIMITED_S - relay.ASK_S))
+        self.now += relay.listen_wait()  # its usual time is long past, the refusal's isn't
+        self.tracker.look()
+        self.assertEqual(steps[-1], "Listening in")
+        # another tab's routine clip waiting in line: counted, and this one isn't put in the line by counting
+        other = relay.Tracker(self.heard, FakeLibrary([]), lambda state: None, lambda problem: None,
+                              clock=lambda: self.now)
+        other.budget = self.tracker.budget
+        self.tracker.budget.left = 0.0
+        self.tracker.budget.at = self.now
+        self.tracker.budget.wait(2, other)  # (the other tab's clip is due: it's in line)
+        self.tracker.shazam_after = 0.0
+        self.tracker.routine = True
+        self.tracker.clip_at = self.now
+        due = self.tracker._clip_due()
+        self.assertEqual(due, self.now + 3 * relay.BUDGET_EVERY_S)  # two requests, then the other tab's first
+        self.assertEqual(list(self.tracker.budget.turns), [other])
+
+    def test_between_clips_it_counts_down_to_the_next_and_says_listening_while_it_is_heard(self):
+        steps = []
+        self.tracker.on_step = steps.append
+        self.heard.add(np.zeros(5 * RATE, np.float32))
+        self.tracker.look()  # the first clip goes out, no song
+        self.assertEqual(steps[-1], "Listening in")
+        self.assertEqual(self.untils[-1], (relay.status.STEP, relay.listen_wait() - relay.LONGER_ASK_S))
+        self.now += relay.listen_wait() - relay.LONGER_ASK_S - 0.1
+        self.tracker.look()
+        self.assertEqual(steps[-1], "Listening in")
+        self.now += 0.2  # the next clip's sound is being heard
+        self.tracker.look()
+        self.assertEqual(steps[-1], "Listening")
+        self.assertEqual(len(self.sent), 1)
 
     def test_the_next_song_is_asked_about_as_soon_as_one_is_over(self):
         self.assertEqual(relay.NEXT_SONG_WAIT_S, 0)

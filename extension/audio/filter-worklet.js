@@ -614,6 +614,8 @@ if (typeof registerProcessor === "function") {
           this.filter.wanted = null;
           if (info) this.port.postMessage({ type: "broken-copy", copy: info.copy });
         }
+      } else if (message.type === "stop") { // its tab is done with it: it ends (else it would run on unheard)
+        this.stopped = true;
       } else if (message.type === "paused") {
         this.paused = message.paused;
       }
@@ -636,6 +638,7 @@ if (typeof registerProcessor === "function") {
     }
 
     process(inputs, outputs) {
+      if (this.stopped) return false;
       const input = inputs[0];
       const output = outputs[0];
       const frames = output[0].length;

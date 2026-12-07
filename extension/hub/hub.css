@@ -12,6 +12,7 @@
   --good: #00c48c;
   --radius: 16px;
   --radius-small: 11px;
+  --graph-level: #5c5c66;
   color-scheme: dark;
 }
 
@@ -28,7 +29,7 @@ html, body {
 
 body { width: 360px; padding: 12px; }
 body.page { width: auto; max-width: 480px; margin: 32px auto; padding: 16px; }
-body.page #filter-card, body.page #ads-card { display: none; }
+body.page #filter-card, body.page #ads-card, body.page #guard-card { display: none; }
 
 .top { display: flex; align-items: center; gap: 10px; padding: 2px 4px 12px; }
 .logo { width: 28px; height: 28px; }
@@ -130,3 +131,15 @@ h2 { font-size: 13px; font-weight: 650; margin: 0; }
 .guide .note { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
 
 .version { margin: 10px 0 0; text-align: center; color: var(--muted); font-size: 12px; }
+
+.guard { margin-top: 12px; }
+.graph { display: block; width: 100%; height: clamp(56px, 18vw, 96px); background: var(--panel); border-radius: var(--radius-small); }
+.limit { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.limit input { flex: 1; min-width: 0; margin: 0; height: 20px; background: transparent; cursor: pointer; }
+.limit input::-moz-range-track { height: 6px; border-radius: 3px; background: var(--hover); }
+.limit input::-moz-range-progress { height: 6px; border-radius: 3px; background: var(--graph-level); }
+.limit input::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--accent-hover); }
+.limit input:focus-visible { outline: none; }
+.limit input:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 3px var(--panel), 0 0 0 5px var(--accent-hover); }
+.limit label { flex: none; color: var(--text); font-size: 12px; }
+.limit .value { flex: none; min-width: 4.5em; text-align: right; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }

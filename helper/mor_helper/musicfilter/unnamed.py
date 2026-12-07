@@ -9,7 +9,7 @@ import numpy as np
 from mor_helper import paths
 from mor_helper.musicfilter import songs
 
-KEEP = 20  # clips kept, the latest (about half a MB each at 5 s)
+KEEP = 20  # clips kept, the latest (about half a MB each at 5 s, a MB at 10 s)
 
 
 def folder():

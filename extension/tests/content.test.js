@@ -53,8 +53,9 @@ function load() {
   });
   const context = makeContext();
   class Clock extends Date { static now() { return Date.now() + clock.ahead; } }
-  function AudioWorkletNode() {
-    const n = new Node("filter");
+  function AudioWorkletNode(context, processor, options) {
+    const n = new Node(processor === "mor-guard" ? "guard" : "filter");
+    n.options = options;
     n.port = { messages: [], postMessage(m) { this.messages.push(m); }, onmessage: null };
     nodes.push(n);
     return n;
@@ -90,11 +91,20 @@ function load() {
       if (Date.now() > end) throw new Error("the page's waits never ended");
     }
   };
+  // the extension's storage (the Ear condom's setting), and the hub's graph connecting to the page
+  const stored = {};
+  const storageListeners = [];
+  const connectListeners = [];
   const sandbox = {
     browser: {
       runtime: {
         connect: () => ({ postMessage: (m) => sent.push(m), onMessage: { addListener: (fn) => listeners.push(fn) } }),
         getURL: (p) => `moz-extension://x/${p}`,
+        onConnect: { addListener: (fn) => connectListeners.push(fn) },
+      },
+      storage: {
+        local: { get: async (keys) => Object.fromEntries(keys.filter((k) => k in stored).map((k) => [k, stored[k]])) },
+        onChanged: { addListener: (fn) => storageListeners.push(fn) },
       },
     },
     location: page,
@@ -106,7 +116,8 @@ function load() {
       return made;
     },
     AudioWorkletNode,
-    navigator: { userActivation: { get hasBeenActive() { return sound.clicked; } } },
+    navigator: { userActivation: { get hasBeenActive() { return sound.clicked; } },
+      mediaDevices: { addEventListener: (kind, fn) => { (pageListeners[`device:${kind}`] = pageListeners[`device:${kind}`] || []).push(fn); } } },
     WeakMap, Date: Clock, Math, URL, Promise, Error, JSON, ArrayBuffer, Uint8Array, Int16Array, console,
     setInterval: (fn) => { intervals.push(fn); return 0; },
     rows,
@@ -167,7 +178,27 @@ function load() {
       await settle();
     },
     problems: () => sent.filter((m) => m.type === "audio").map((m) => m.problem),
+    deviceChange: async () => { for (const fn of pageListeners["device:devicechange"] || []) fn({}); await settle(); },
     restarted: () => sandbox.restarted,
+    // the hub setting the Ear condom
+    store: async (values) => {
+      const changes = {};
+      for (const [key, value] of Object.entries(values)) {
+        changes[key] = { oldValue: stored[key], newValue: value };
+        stored[key] = value;
+      }
+      for (const fn of storageListeners) fn(changes, "local");
+      await settle();
+    },
+    // the hub's graph watching: its port, with what it got
+    watch: () => {
+      const got = [];
+      const disconnected = [];
+      const port = { name: "mor-levels", postMessage: (m) => got.push(m),
+        onDisconnect: { addListener: (fn) => disconnected.push(fn) } };
+      for (const fn of connectListeners) fn(port);
+      return { got, close: () => { for (const fn of disconnected) fn(); } };
+    },
     dispatch: (kind, target) => { for (const fn of pageListeners[kind] || []) fn({ target }); },
   };
 }
@@ -218,7 +249,8 @@ test("still no speaker at the next try: that frame is given up too, none pile up
   t.sound.clicked = true;
   t.videos.push(t.video("a"));
   await t.say({ type: "filter", on: true });
-  for (const ahead of [6000, 12000, 18000]) {
+  // tried again after 5 s, then 10, then 20 (each wait twice the last, up to a minute): ticks between wait
+  for (const ahead of [6000, 12000, 17000, 30000, 37000]) {
     t.clock.ahead = ahead;
     await t.say({ type: "filter", on: true }); // (a tick)
   }
@@ -227,7 +259,7 @@ test("still no speaker at the next try: that frame is given up too, none pile up
   assert.strictEqual(t.frames.length, 3);
   assert.strictEqual(t.frames.filter((f) => f.isConnected).length, 1); // the one being tried
   t.sound.can = true;
-  t.clock.ahead = 24000;
+  t.clock.ahead = 78000;
   await t.say({ type: "filter", on: true });
   assert.strictEqual(t.starts(), 1);
   assert.strictEqual(t.frames.filter((f) => f.isConnected).length, 1);
@@ -648,4 +680,199 @@ test("a covered ad's count that turns out over a second longer is taken at once"
   await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
   await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 25500, at: Date.now() } });
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:29");
+});
+
+test("the Ear condom on its own: the stream's sound goes through its limiter, and straight through again when off", async () => {
+  const t = load();
+  t.videos.push(t.video("a"));
+  await t.store({ guardOn: true, guardDb: -24 });
+  const [source] = t.sources;
+  const guard = t.nodes.find((n) => n.name === "guard");
+  assert.ok(guard);
+  assert.strictEqual(guard.options.processorOptions.limitDb, -24);
+  assert.deepStrictEqual(source.to, [guard]);
+  assert.deepStrictEqual(guard.to, [t.context.destination]);
+  assert.strictEqual(t.starts(), 0); // the music filter stays off: no helper session
+  await t.store({ guardDb: -30 }); // the slider: told at once
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(guard.port.messages.at(-1))), { type: "limit", db: -30 });
+  await t.store({ guardOn: false });
+  assert.deepStrictEqual(source.to, [t.context.destination]);
+  assert.deepStrictEqual(guard.to, []);
+});
+
+test("the Ear condom with the music filter: filter first, then the limiter, either switched off alone", async () => {
+  const t = load();
+  t.videos.push(t.video("a"));
+  await t.store({ guardOn: true });
+  await t.say({ type: "filter", on: true });
+  const [source] = t.sources;
+  const filter = t.nodes.find((n) => n.name === "filter");
+  const guard = t.nodes.find((n) => n.name === "guard");
+  assert.deepStrictEqual(source.to, [filter]);
+  assert.deepStrictEqual(filter.to, [guard]);
+  assert.deepStrictEqual(guard.to, [t.context.destination]);
+  await t.say({ type: "filter", on: false }); // the filter off: the limiter stays
+  assert.deepStrictEqual(source.to, [guard]);
+  await t.say({ type: "filter", on: true });
+  const again = t.nodes.filter((n) => n.name === "filter").at(-1);
+  assert.deepStrictEqual(source.to, [again]);
+  assert.deepStrictEqual(again.to, [guard]);
+  await t.store({ guardOn: false }); // the limiter off: the filter stays, to the speakers
+  assert.deepStrictEqual(again.to, [t.context.destination]);
+  assert.strictEqual(t.starts(), 2);
+});
+
+test("the Ear condom moves with the player to a new video, and stays on another channel", async () => {
+  const t = load();
+  t.videos.push(t.video("a"));
+  await t.store({ guardOn: true });
+  t.videos.length = 0;
+  t.videos.push(t.video("b"));
+  await t.say({ type: "state", filter: {} }); // (any tick)
+  t.intervals[0]();
+  await t.settle();
+  const [oldSource, newSource] = t.sources;
+  const guard = t.nodes.find((n) => n.name === "guard");
+  assert.strictEqual(t.nodes.filter((n) => n.name === "guard").length, 1);
+  assert.deepStrictEqual(newSource.to, [guard]);
+  assert.deepStrictEqual(oldSource.to, [t.context.destination]);
+  t.page.href = "https://www.twitch.tv/another";
+  t.intervals[0]();
+  await t.settle();
+  assert.deepStrictEqual(newSource.to, [guard]);
+});
+
+test("the Ear condom waits for a click like the filter, and says so", async () => {
+  const t = load();
+  t.sound.can = false;
+  t.videos.push(t.video("a"));
+  await t.store({ guardOn: true });
+  assert.match(t.problems().at(-1), /^Click the stream \| /);
+  assert.strictEqual(t.sources.length, 0); // the sound isn't taken while it couldn't be played
+  t.sound.can = true;
+  await t.click();
+  assert.ok(t.nodes.some((n) => n.name === "guard"));
+  assert.strictEqual(t.problems().at(-1), null);
+  await t.store({ guardOn: false });
+  t.sound.can = false;
+});
+
+test("the hub's graph gets the limiter's levels only while it watches", async () => {
+  const t = load();
+  t.videos.push(t.video("a"));
+  await t.store({ guardOn: true });
+  const guard = t.nodes.find((n) => n.name === "guard");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(guard.port.messages.at(-1))), { type: "watch", on: false });
+  const hub = t.watch();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(guard.port.messages.at(-1))), { type: "watch", on: true });
+  guard.port.onmessage({ data: { type: "level", level: -12, gain: -3 } });
+  assert.deepStrictEqual(hub.got, [{ type: "level", level: -12, gain: -3 }]);
+  hub.close();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(guard.port.messages.at(-1))), { type: "watch", on: false });
+});
+
+test("the Ear condom alone follows the watched stream, never a bigger preview, and ends the processors it stops", async () => {
+  const t = load();
+  const stream = t.video("stream", 600);
+  stream.paused = false;
+  t.videos.push(stream);
+  await t.store({ guardOn: true });
+  const guard = t.nodes.find((n) => n.name === "guard");
+  assert.deepStrictEqual(t.sources[0].to, [guard]);
+  const preview = t.video("preview", 1200); // the front page's carousel: bigger, playing, not the stream
+  t.videos.push(preview);
+  t.intervals[0]();
+  await t.settle();
+  assert.strictEqual(t.sources.length, 1); // its sound isn't taken
+  await t.store({ guardOn: false });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(guard.port.messages.at(-1))), { type: "stop" });
+  await t.say({ type: "filter", on: true });
+  await t.say({ type: "filter", on: false });
+  const filter = t.nodes.find((n) => n.name === "filter");
+  assert.ok(filter.port.messages.some((m) => m.type === "stop"));
+});
+
+test("a video played straight from another site isn't taken (it would go silent): the hub is told why", async () => {
+  const t = load();
+  t.page.href = "https://www.twitch.tv/someone/clip/x";
+  const clip = t.video("clip");
+  clip.currentSrc = "https://production.assets.clips.twitchcdn.net/x.mp4";
+  t.videos.push(clip);
+  await t.store({ guardOn: true });
+  assert.strictEqual(t.sources.length, 0);
+  const told = t.sent.filter((m) => m.type === "guard").at(-1);
+  assert.match(told.problem, /^Not on this video \| /);
+  clip.currentSrc = "blob:https://www.twitch.tv/1"; // a stream again
+  t.intervals[0]();
+  await t.settle();
+  assert.strictEqual(t.sources.length, 1);
+  assert.strictEqual(t.sent.filter((m) => m.type === "guard").at(-1).problem, null);
+});
+
+test("the Ear condom's card is told the stream is muted, and that it's starting while the sound starts", async () => {
+  const t = load();
+  t.videos.push(t.video("a"));
+  t.videos[0].muted = true;
+  await t.store({ guardOn: true });
+  const notes = t.sent.filter((m) => m.type === "guard").map((m) => m.note);
+  assert.ok(notes.includes("Starting"));
+  assert.strictEqual(notes.at(-1), "Stream muted");
+  t.videos[0].muted = false;
+  t.intervals[0]();
+  await t.settle();
+  assert.strictEqual(t.sent.filter((m) => m.type === "guard").at(-1).note, null);
+});
+
+test("with only the Ear condom on, the player's row shows what keeps the sound from starting, and only that", async () => {
+  const t = load();
+  t.sound.can = false;
+  t.videos.push(t.video("a"));
+  await t.store({ guardOn: true });
+  assert.strictEqual(t.row().model.on, true);
+  assert.match(t.row().model.audio, /^Click the stream/);
+  t.sound.can = true;
+  await t.click();
+  assert.strictEqual(t.row().model.on, false);
+  await t.store({ guardOn: false });
+});
+
+test("headphones connecting start the sound at once, not at the next try", async () => {
+  const t = load();
+  t.sound.can = false;
+  t.sound.clicked = true;
+  t.videos.push(t.video("a"));
+  await t.say({ type: "filter", on: true });
+  t.clock.ahead = 1000;
+  await t.say({ type: "filter", on: true }); // (a tick: too soon to try again)
+  assert.strictEqual(t.starts(), 0);
+  t.sound.can = true; // the earbuds connect
+  await t.deviceChange();
+  assert.strictEqual(t.starts(), 1);
+  assert.strictEqual(t.problems().at(-1), null);
+});
+
+test("the Ear condom alone starts on the stream in Twitch's small player though a bigger video plays", async () => {
+  const t = load();
+  t.page.href = "https://www.twitch.tv/";
+  const stream = t.video("stream", 300); // the corner player, its type "site"
+  const preview = t.video("preview", 1200); // the front page's carousel
+  t.videos.push(preview, stream);
+  await t.store({ guardOn: true });
+  const guard = t.nodes.find((n) => n.name === "guard");
+  assert.ok(guard);
+  assert.strictEqual(t.sources.length, 1);
+  assert.strictEqual(t.sources[0].video, stream);
+});
+
+test("switched off and on again after the sound couldn't start: tried at once, not after the last wait", async () => {
+  const t = load();
+  t.sound.can = false;
+  t.sound.clicked = true;
+  t.videos.push(t.video("a"));
+  await t.store({ guardOn: true });
+  await t.store({ guardOn: false });
+  t.sound.can = true;
+  t.clock.ahead = 1000;
+  await t.store({ guardOn: true });
+  assert.ok(t.nodes.some((n) => n.name === "guard"));
 });

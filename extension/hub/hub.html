@@ -69,6 +69,28 @@
     <p class="report-note" id="filter-note" hidden></p>
   </section>
 
+  <section class="card" id="guard-card">
+    <div class="row">
+      <div class="title">
+        <h2>Ear condom</h2>
+        <p class="sub" id="guard-sub">Every channel</p>
+      </div>
+      <button class="switch" id="guard-switch" role="switch" aria-checked="false" aria-label="Ear condom"><span></span></button>
+    </div>
+    <div class="guard" id="guard-body" hidden>
+      <canvas class="graph" id="guard-graph" aria-hidden="true"></canvas>
+      <div class="limit">
+        <label for="guard-limit">Limit</label>
+        <input type="range" id="guard-limit" min="-60" max="0" step="1">
+        <span class="value" id="guard-value"></span>
+      </div>
+    </div>
+    <div class="status" id="guard-status" hidden>
+      <span class="dot bad" id="guard-dot"></span>
+      <div class="lines"><p class="main" id="guard-text"></p><p class="detail" id="guard-detail" hidden></p></div>
+    </div>
+  </section>
+
   <section class="card" id="unlock-card">
     <div class="row">
       <div class="title">
@@ -110,6 +132,7 @@
   <p class="version" id="version"></p>
 
   <script src="../lib/shared.js"></script>
+  <script src="guard-graph.js"></script>
   <script src="hub.js"></script>
 </body>
 </html>
