@@ -170,3 +170,50 @@ test("a filter that breaks lets the sound through, still in step", () => {
   const flat = outs.flatMap((o) => Array.from(o));
   for (let i = DELAY; i < flat.length; i++) assert.ok(Math.abs(flat[i] - block[(i - DELAY) % HOP]) < 1e-7);
 });
+
+test("an ear that takes nothing out while the other does, five seconds running, gets a fresh canceller", () => {
+  const filter = new Filter(() => {}, () => {});
+  const [left, right] = filter.cancellers;
+  left.volume = 0.9; right.volume = 0.01; // (the right one locked out: it hears the song at almost nothing)
+  right.shapeRe.fill(0.5); right.fresh = false;
+  for (let s = 0; s < 4; s++) assert.deepStrictEqual(filter.checkEars([20, 0.5]), []);
+  assert.deepStrictEqual(filter.checkEars([20, 0.5]), [1]);
+  assert.strictEqual(filter.cancellers[1], right, "the same canceller, its sound flowing on");
+  assert.ok(right.fresh && right.shapeRe.every((x) => x === 0), "what it learned is gone");
+  right.volume = 0.01;
+  // not an ear whose canceller works (a mic in that ear only: the talk keeps it from taking much out)
+  right.volume = 0.8;
+  for (let s = 0; s < 10; s++) assert.deepStrictEqual(filter.checkEars([20, 0.5]), []);
+  right.volume = 0.01; left.volume = 0.01;
+  // not when both ears take little out (the song quiet under talk), nor when a second between breaks the run
+  for (let s = 0; s < 10; s++) assert.deepStrictEqual(filter.checkEars([3, 0.5]), []);
+  for (let s = 0; s < 4; s++) filter.checkEars([0.5, 12]);
+  filter.checkEars([4, 12]);
+  for (let s = 0; s < 4; s++) assert.deepStrictEqual(filter.checkEars([0.5, 12]), []);
+  assert.deepStrictEqual(filter.checkEars([0.5, 12]), [0]);
+  assert.deepStrictEqual(filter.checkEars([null, 12]), []); // (nothing heard in an ear: not judged)
+});
+
+test("while a song is taken out, each ear's removal is told, and a stuck one is made afresh", () => {
+  const { stream, song } = readFixture();
+  const told = [];
+  const filter = new Filter(() => {}, () => {}, (r) => told.push(r));
+  const [key, title, artist] = SONGS[1];
+  filter.wanted = new Playing(1, { key, title, artist, offset: 0, round: 0, rate: 3e-4, anchor: 0 }, song);
+  const real = filter.cancellers[1];
+  const locked = Object.create(real); // learns as before, but gives the stream back untouched: a locked-out ear
+  locked.process = (block, part) => { real.process(block, part); return Float32Array.from(block); };
+  filter.cancellers[1] = locked;
+  filter.stuck[1] = 2; // (the fixture is 3 s: as if locked out two seconds before it)
+  let resets = 0;
+  locked.reset = () => { resets += 1; };
+  Object.defineProperty(locked, "volume", { get: () => 0.01, set: () => {} }); // (locked out: hears the song at nothing)
+  for (let start = 0; start + 128 <= stream[0].length; start += 128) {
+    filter.push([stream[0].subarray(start, start + 128), stream[1].subarray(start, start + 128)]);
+  }
+  assert.ok(told.every((r) => Array.isArray(r.ears) && r.ears.length === 2));
+  assert.ok(told.every((r) => r.ears[1] < 0.5 && r.ears[0] > 6), "the right ear gives the stream back, the left takes the song out");
+  assert.ok(told.some((r) => r.fresh.includes(1)), "the locked-out right ear started afresh");
+  assert.strictEqual(resets, 1);
+  assert.ok(told.every((r) => r.volumes.length === 2 && r.volumes[1] === 0.01));
+});

@@ -11,7 +11,7 @@ import time
 import numpy as np
 
 from mor_helper.musicfilter import align, follow, songs, status
-from mor_helper.musicfilter.canceller import DELAY, HOP, Canceller
+from mor_helper.musicfilter.canceller import DELAY, HOP, QUIET_VOLUME, Canceller
 
 RATE = 48000
 HEARD_S = 12  # seconds of the stream kept for recognizing and lining up
@@ -750,6 +750,19 @@ def _warm_up():
                             "Setup incomplete") from error
 
 
+# One ear's canceller can lock itself out: a wrong EQ learned (on a copy that didn't match) makes the song seem too
+# quiet there, and a song too quiet isn't learned from, so it stays wrong, song after song. Such an ear (taking out
+# less than EAR_STUCK_DB a second while the other takes out EAR_WORKS_DB or more, EAR_STUCK_S seconds running) gets a
+# fresh start (reset: what it learned goes, the sound flowing through it stays), and learns the stream's EQ again in a
+# few seconds. Only a canceller locked out that way: its volume under QUIET_VOLUME (one ear's talk over the song, a mic
+# in one ear, keeps a working canceller's volume up, and it keeps what it learned). (Twin: the tab's
+# filter-worklet.js.)
+REMOVAL_SLICES = round(RATE / HOP)  # slices per second's check
+EAR_STUCK_DB = 2.0
+EAR_WORKS_DB = 6.0
+EAR_STUCK_S = 5
+
+
 class Filter:
     """The stream's sound in, the same with the song taken out; DELAY samples behind (push() says which samples)."""
 
@@ -762,6 +775,8 @@ class Filter:
         self.follower = follow.Follower()  # where in the song the stream is, to a fraction of a sample, and its speed
         self.broken = False
         self.held = np.zeros((2, DELAY), np.float32)  # once broken: the sound held back as long as the filter did
+        self.ear_in, self.ear_out, self.ear_slices = [0.0, 0.0], [0.0, 0.0], 0  # this second's sound in and out
+        self.stuck = [0, 0]  # seconds running each ear took nothing out while the other did
 
     def push(self, sound):
         """Stereo float samples (2, n) in; [(stream index of the first sample, samples (2, HOP))] out."""
@@ -777,6 +792,9 @@ class Filter:
                                        for ch, c in enumerate(self.cancellers)])
                     if song is not None:
                         self.follower.measure([c.parts[:3] for c in self.cancellers])
+                        self._ears(block, result)
+                    else:
+                        self.ear_in, self.ear_out, self.ear_slices, self.stuck = [0.0, 0.0], [0.0, 0.0], 0, [0, 0]
                 except Exception as error:  # the filter must never stop the sound: from now on it goes through
                     self.broken = True
                     self.on_problem(status.problem("Filter broke", "The music filter broke, the sound plays "
@@ -789,6 +807,36 @@ class Filter:
             self.fed += HOP
         return out
 
+    def _ears(self, block, result):
+        """A slice taken out: each ear's sound in and out, and once a second the check for a stuck ear."""
+        for ch in range(2):
+            x, y = block[ch].astype(np.float64), result[ch].astype(np.float64)
+            self.ear_in[ch] += float(np.dot(x, x))
+            self.ear_out[ch] += float(np.dot(y, y))
+        self.ear_slices += 1
+        if self.ear_slices < REMOVAL_SLICES:
+            return
+        ears = [10 * math.log10(self.ear_in[ch] / max(self.ear_out[ch], 1e-12)) if self.ear_in[ch] > 1e-9 else None
+                for ch in range(2)]
+        self.check_ears(ears)
+        self.ear_in, self.ear_out, self.ear_slices = [0.0, 0.0], [0.0, 0.0], 0
+
+    def check_ears(self, ears):
+        """A second's dB taken out of each ear (None: nothing heard there): the ears whose canceller was stuck and was
+        made afresh just now."""
+        for ch in range(2):
+            other = ears[1 - ch]
+            stuck = (ears[ch] is not None and other is not None and ears[ch] < EAR_STUCK_DB and other >= EAR_WORKS_DB
+                     and self.cancellers[ch].volume < QUIET_VOLUME)
+            self.stuck[ch] = self.stuck[ch] + 1 if stuck else 0
+        fresh = []
+        for ch in range(2):
+            if self.stuck[ch] >= EAR_STUCK_S:
+                self.cancellers[ch].reset()  # (not a new one: its sound buffers would start empty, a gap)
+                self.stuck[ch] = 0
+                fresh.append(ch)
+        return fresh
+
     def _song(self, start):
         playing = self.tracker.playing
         if playing is not self.playing:
@@ -796,8 +844,10 @@ class Filter:
             if playing and self.playing and playing.round != self.playing.round:
                 # a retry: from nothing, what they learned of the stream's EQ, delay and speed too (it may be what
                 # failed)
-                self.cancellers = [Canceller(RATE), Canceller(RATE)]
+                for c in self.cancellers:
+                    c.reset()  # (not new ones: their sound buffers would start empty, a gap in the sound)
                 self.follower = follow.Follower()
+                self.stuck = [0, 0]
             elif (playing is None or self.playing is None or playing.song != self.playing.song
                   or abs(place - self.follower.pos) > JUMP):
                 for c in self.cancellers:

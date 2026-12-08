@@ -503,9 +503,9 @@ test("the filter's removal goes to the background with the tab's session", async
   t.videos.push(t.video("stream", 1200));
   await t.say({ type: "filter", on: true });
   const start = t.sent.find((m) => m.type === "filter-start");
-  t.nodes[0].port.onmessage({ data: { type: "removal", removed: 12.5, clear: 18, rate: 2e-4, gap: 0.1 } });
+  t.nodes[0].port.onmessage({ data: { type: "removal", removed: 12.5, clear: 18, rate: 2e-4, gap: 0.1, ears: [20, 0.4], fresh: [1], volumes: [0.9, 0.01] } });
   assert.deepStrictEqual(JSON.parse(JSON.stringify(t.sent.at(-1))),
-    { type: "removal", sid: start.sid, removed: 12.5, clear: 18, rate: 2e-4, gap: 0.1 });
+    { type: "removal", sid: start.sid, removed: 12.5, clear: 18, rate: 2e-4, gap: 0.1, ears: [20, 0.4], fresh: [1], volumes: [0.9, 0.01] });
 });
 
 test("while an ad is covered, clicks on the player reach only Twitch's control bar; after, all of them again", async () => {

@@ -42,6 +42,15 @@ const SURE = 0.25;
 const LOW_BIN = 5;
 const HIGH_BIN = 700;
 const REMOVAL_SLICES = Math.round(RATE / HOP); // slices of a song taken out per removal told (about a second)
+// One ear's canceller can lock itself out: a wrong EQ learned (on a copy that didn't match) makes the song seem too
+// quiet there, and a song too quiet isn't learned from, so it stays wrong, song after song. Such an ear (taking out
+// less than EAR_STUCK_DB a second while the other takes out EAR_WORKS_DB or more, EAR_STUCK_S seconds running) gets
+// a fresh start (reset: what it learned goes, the sound flowing through it stays), and learns the stream's EQ again
+// in a few seconds. Only a canceller locked out that way: its volume under QUIET_VOLUME (one ear's talk over the song,
+// a mic in one ear, keeps a working canceller's volume up, and it keeps what it learned).
+const EAR_STUCK_DB = 2;
+const EAR_WORKS_DB = 6;
+const EAR_STUCK_S = 5;
 const JUMP = HOP; // the song's place moving by more than this: the cancellers start over there (keeping the shape)
 const HEARD_BATCH = 4096; // mono samples per message to the helper
 const QUEUE = 8192; // room for filtered sound waiting to play: a few HOPs is all it ever holds
@@ -474,8 +483,10 @@ class Filter {
     this.onHeard = onHeard; this.onProblem = onProblem; this.onRemoval = onRemoval;
     this.cancellers = [new Canceller(RATE), new Canceller(RATE)];
     this.follower = new Follower();
-    this.taken = { slices: 0, into: 0, out: 0, clear: 0 }; // the sound in and out while a song is taken out, and the
-    // follower's clear gaps then, toward a removal
+    // the sound in and out while a song is taken out (both ears, and each), and the follower's clear gaps then,
+    // toward a removal
+    this.taken = { slices: 0, into: 0, out: 0, clear: 0, earIn: [0, 0], earOut: [0, 0] };
+    this.stuck = [0, 0]; // seconds running each ear took nothing out while the other did
     this.pending = [new Float32Array(HOP), new Float32Array(HOP)]; // sound not yet a whole HOP
     this.pendingLength = 0;
     this.fed = 0;
@@ -512,6 +523,7 @@ class Filter {
             this._removal(block, result);
           } else {
             this.taken.slices = 0; this.taken.into = 0; this.taken.out = 0; this.taken.clear = this.follower.clear;
+            this.taken.earIn = [0, 0]; this.taken.earOut = [0, 0]; this.stuck = [0, 0];
           }
         } catch (error) { // the filter must never stop the sound: from now on it goes through
           this.broken = true;
@@ -537,18 +549,42 @@ class Filter {
   _removal(block, result) {
     const t = this.taken;
     for (let ch = 0; ch < 2; ch++) {
-      for (let i = 0; i < HOP; i++) { t.into += block[ch][i] * block[ch][i]; t.out += result[ch][i] * result[ch][i]; }
+      let into = 0; let out = 0;
+      for (let i = 0; i < HOP; i++) { into += block[ch][i] * block[ch][i]; out += result[ch][i] * result[ch][i]; }
+      t.into += into; t.out += out; t.earIn[ch] += into; t.earOut[ch] += out;
     }
     if (++t.slices < REMOVAL_SLICES) return;
+    const ears = [0, 1].map((ch) => (t.earIn[ch] > 1e-9 ? 10 * Math.log10(t.earIn[ch] / Math.max(t.earOut[ch], 1e-12)) : null));
+    const volumes = this.cancellers.map((c) => c.volume); // (before a fresh start: what locked it out, for the log)
+    const fresh = this.checkEars(ears);
     // clear: how many times this second the song was found in step with its copy. A song quiet under talking or a
     // game comes out little (the whole sound is hardly turned down), but it's found in step all the same; a copy
     // of another version never is
     const clear = this.follower.clear - t.clear;
     if (t.into > 1e-9) {
       this.onRemoval({ removed: 10 * Math.log10(t.into / Math.max(t.out, 1e-12)), clear, rate: this.follower.rate,
-        gap: this.follower.gap });
+        gap: this.follower.gap, ears, fresh, volumes });
     }
-    t.slices = 0; t.into = 0; t.out = 0; t.clear = this.follower.clear;
+    t.slices = 0; t.into = 0; t.out = 0; t.clear = this.follower.clear; t.earIn = [0, 0]; t.earOut = [0, 0];
+  }
+
+  // A second's dB taken out of each ear (null: nothing heard there): the ears whose canceller was stuck and was
+  // made afresh just now.
+  checkEars(ears) {
+    const fresh = [];
+    for (let ch = 0; ch < 2; ch++) {
+      const other = ears[1 - ch];
+      const stuck = ears[ch] !== null && other !== null && ears[ch] < EAR_STUCK_DB && other >= EAR_WORKS_DB
+        && this.cancellers[ch].volume < QUIET_VOLUME;
+      this.stuck[ch] = stuck ? this.stuck[ch] + 1 : 0;
+    }
+    for (let ch = 0; ch < 2; ch++) {
+      if (this.stuck[ch] < EAR_STUCK_S) continue;
+      this.cancellers[ch].reset(); // (not a new one: its sound buffers would start empty, a gap in that ear)
+      this.stuck[ch] = 0;
+      fresh.push(ch);
+    }
+    return fresh;
   }
 
   _song(start) {
@@ -558,8 +594,9 @@ class Filter {
       const place = playing ? playing.at(start) : null;
       if (playing && before && playing.round !== before.round) {
         // a retry: from nothing, what they learned of the stream's EQ, delay and speed too (it may be what failed)
-        this.cancellers = [new Canceller(RATE), new Canceller(RATE)];
+        for (const c of this.cancellers) c.reset(); // (not new ones: their sound buffers would start empty, a gap)
         this.follower = new Follower();
+        this.stuck = [0, 0];
         this.taken.clear = 0;
       } else if (playing === null || before === null || !playing.sameSong(before)
                  || Math.abs(place - this.follower.pos) > JUMP) {
@@ -671,5 +708,5 @@ if (typeof registerProcessor === "function") {
 
 if (typeof module !== "undefined") {
   module.exports = { Canceller, Filter, Follower, Playing, FFT, WINDOW, NORM, RATE, SIZE, HOP, DELAY, JUMP, HEARD_BATCH,
-    readCopy, SINC, MAX_RATE, REMOVAL_SLICES };
+    readCopy, SINC, MAX_RATE, REMOVAL_SLICES, EAR_STUCK_DB, EAR_WORKS_DB, EAR_STUCK_S };
 }

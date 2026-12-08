@@ -413,7 +413,12 @@ function onTabMessage(tabId, tab, message) {
         helper.post({ type: "removal", sid: message.sid, removed: message.removed,
           clear: Number.isFinite(message.clear) ? message.clear : null,
           rate: Number.isFinite(message.rate) ? message.rate : null,
-          gap: Number.isFinite(message.gap) ? message.gap : null });
+          gap: Number.isFinite(message.gap) ? message.gap : null,
+          // (each ear's dB, and the ears whose stuck canceller was made afresh: for the log)
+          ears: Array.isArray(message.ears) ? message.ears.slice(0, 2).map((db) => (Number.isFinite(db) ? db : null)) : null,
+          fresh: Array.isArray(message.fresh) ? message.fresh.filter((ch) => ch === 0 || ch === 1) : [],
+          volumes: Array.isArray(message.volumes)
+            ? message.volumes.slice(0, 2).map((v) => (Number.isFinite(v) ? v : null)) : null });
       }
       break;
     case "broken":

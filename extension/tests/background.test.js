@@ -444,8 +444,8 @@ test("the music filter: the tab's sound to the helper, the helper's news to the 
   assert.strictEqual(after.tab.filter.problem, null);
   assert.strictEqual(await m.ask({ type: "retry", tabId: 1 }), true);
   same(native.sent.at(-1), { type: "retry", sid: "s1" });
-  port.onMessage.fire({ type: "removal", sid: "s1", removed: 12.5, clear: 18, rate: 2e-4, gap: null });
-  same(native.sent.at(-1), { type: "removal", sid: "s1", removed: 12.5, clear: 18, rate: 2e-4, gap: null });
+  port.onMessage.fire({ type: "removal", sid: "s1", removed: 12.5, clear: 18, rate: 2e-4, gap: null, ears: [20, NaN], fresh: [1, 7], volumes: [0.9, "x"] });
+  same(native.sent.at(-1), { type: "removal", sid: "s1", removed: 12.5, clear: 18, rate: 2e-4, gap: null, ears: [20, null], fresh: [1], volumes: [0.9, null] });
   const sentBefore = native.sent.length;
   port.onMessage.fire({ type: "removal", sid: "s1", removed: NaN }); // (nothing to tell)
   port.onMessage.fire({ type: "removal", sid: "old", removed: 3 }); // (a session the tab has left)

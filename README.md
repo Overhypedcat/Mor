@@ -160,7 +160,8 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    run a few hundred parts in a million fast or slow against its copy: the tab measures the gap between them many
    times a second and reads the copy at the stream's own speed, to a fraction of a sample. What's left of the song
    after the subtraction is turned down, frequency by frequency, as far as it's measured to leak there, so a voice
-   over the song stays whole. When the stream moves in the song or the song ends, the helper notices and follows;
+   over the song stays whole. Each ear is subtracted on its own; an ear that takes nothing out while the other does
+   starts its learning over. When the stream moves in the song or the song ends, the helper notices and follows;
    when hardly anything comes out for 15 seconds, it tries another copy of the song.
 
 ### The Ear condom

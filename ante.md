@@ -13,7 +13,7 @@
 > - `## Screens` sketches each page on a frame of `frame` pixels: shapes at `x,y` with size `WxH`, later ones drawn on top, a shape inside another listed under it. The sketch is a reference: build the page responsive, as each shape's text and `note` say.
 > - In a screen, `-> P5` goes to page P5, or opens it if it is a dialog, sheet or pop-up; `=> P7` sends to part P7; `-> close` closes the dialog it is on.
 
-Status: 2.1.1 released, 2026-12-08: an unlocked stream stays 1440p when its player is restarted (7TV's restart button). 2.1.0: the Ear condom (a loudness limiter with a live graph in the hub); Shazam clips 5 s first, then 10 s; the pill counts down to the next clip; the song's name on hover and in the hub while it's removed; the hub counts the ad breaks blocked since install.
+Status: 2.1.2 built, 2026-12-08: an ear whose song removal locked itself out (the song left in one ear) starts its learning over. 2.1.1: an unlocked stream stays 1440p when its player is restarted (7TV's restart button). 2.1.0: the Ear condom (a loudness limiter with a live graph in the hub); Shazam clips 5 s first, then 10 s; the pill counts down to the next clip; the song's name on hover and in the hub while it's removed; the hub counts the ad breaks blocked since install.
 
 ## Overview
 Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ads are replaced by the stream itself, the songs a streamer plays can be taken out of the stream's sound, loud moments are turned down to a limit the viewer sets (the Ear condom), and 1440p is unlocked through the viewer's own WireGuard VPN. It is a Firefox extension, whose popup (the hub) is where everything is switched and seen, plus a windowless Windows helper that runs only while the extension needs it. The ad blocker and the Ear condom live entirely in the extension; the music filter and the unlock need the helper.
@@ -88,7 +88,7 @@ Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ad
 ### P9: Filter worklet
 - kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
 - in: P2 [Mor extension]
-- does: Subtracts the lined-up song from the stream's sound in the tab, reading the copy at the stream's own speed (the streamer's clocks drift) and turning down what's left of the song where it's measured to leak (audio/filter-worklet.js, a sample-exact port of the helper's canceller.py, follow.py and relay.Filter); rests while the video stalls or an ad is covered
+- does: Subtracts the lined-up song from the stream's sound in the tab, reading the copy at the stream's own speed (the streamer's clocks drift) and turning down what's left of the song where it's measured to leak, each ear on its own (an ear that takes nothing out while the other does starts its learning over) (audio/filter-worklet.js, a sample-exact port of the helper's canceller.py, follow.py and relay.Filter); rests while the video stalls or an ad is covered
 - trigger: The music filter on for the channel and a song lined up
 - result: The stream plays without the song; how many dB came out each second goes back to the helper; checked against the Python original by tests/filter.test.js with fixtures/filter.bin
 - tech.language: JavaScript

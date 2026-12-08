@@ -111,6 +111,43 @@ class FilterTests(unittest.TestCase):
         np.testing.assert_allclose(joined, sound[:, : joined.shape[1]], atol=1e-4)
         self.assertEqual(filt.heard.total, 10 * HOP)
 
+    def test_an_ear_that_takes_nothing_out_while_the_other_does_gets_a_fresh_canceller(self):
+        filt = relay.Filter(relay.Heard(), FakeTracker(), self.problems.append)
+        left, right = filt.cancellers
+        left.volume, right.volume = 0.9, 0.01  # (the right one locked out: it hears the song at almost nothing)
+        right.shape[:] = 0.5
+        for _ in range(4):
+            self.assertEqual(filt.check_ears([20.0, 0.5]), [])
+        self.assertEqual(filt.check_ears([20.0, 0.5]), [1])
+        self.assertIs(filt.cancellers[1], right)  # (the same one: its sound flows on)
+        self.assertFalse(right.shape.any())  # what it learned is gone
+        right.volume = 0.8  # a working canceller (a mic in that ear only) keeps what it learned
+        for _ in range(10):
+            self.assertEqual(filt.check_ears([20.0, 0.5]), [])
+        left.volume = right.volume = 0.01
+        for _ in range(10):  # both ears little: the song quiet under talk, not a stuck ear
+            self.assertEqual(filt.check_ears([3.0, 0.5]), [])
+        for _ in range(4):
+            filt.check_ears([0.5, 12.0])
+        filt.check_ears([4.0, 12.0])  # (a second between breaks the run)
+        for _ in range(4):
+            self.assertEqual(filt.check_ears([0.5, 12.0]), [])
+        self.assertEqual(filt.check_ears([0.5, 12.0]), [0])
+        self.assertEqual(filt.check_ears([None, 12.0]), [])
+
+    def test_each_ears_second_is_measured_while_a_song_is_taken_out(self):
+        filt = relay.Filter(relay.Heard(), FakeTracker(), self.problems.append)
+        seen = []
+        filt.check_ears = lambda ears: seen.append(ears) or []
+        block = np.full((2, HOP), 0.1, np.float32)
+        result = block.copy()
+        result[0] *= 0.1  # the left ear turned down 20 dB, the right not at all
+        for _ in range(relay.REMOVAL_SLICES):
+            filt._ears(block, result)
+        self.assertEqual(len(seen), 1)
+        self.assertAlmostEqual(seen[0][0], 20.0, places=3)
+        self.assertAlmostEqual(seen[0][1], 0.0, places=3)
+
     def test_a_retry_starts_the_cancellers_from_nothing(self):
         tracker = FakeTracker()
         filt = relay.Filter(relay.Heard(), tracker, self.problems.append)
@@ -121,9 +158,12 @@ class FilterTests(unittest.TestCase):
         tracker.playing = tracker.playing.moved_to(5, 0)  # the same song a few samples on: they keep going
         filt.push(np.zeros((2, HOP), np.float32))
         self.assertEqual(filt.cancellers, learned)
+        for c in filt.cancellers:
+            c.shape[:] = 0.5  # (as if they had learned the streamer's EQ)
         tracker.playing = relay.Playing(Song("a", "A", "x"), song, None, 5, "v1", round=1)  # a retry
         filt.push(np.zeros((2, HOP), np.float32))
-        self.assertTrue(all(new is not old for new, old in zip(filt.cancellers, learned)))  # new ones
+        self.assertEqual(filt.cancellers, learned)  # (the same ones, so the sound through them flows on...)
+        self.assertTrue(all(not c.shape.any() for c in filt.cancellers))  # ...but what they learned is gone
 
     def test_a_new_song_starts_over_but_keeps_the_streamers_sound(self):
         tracker = FakeTracker()

@@ -78,8 +78,21 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(self.session.tracker.removals), 10)
         self.assertEqual(self.session.tracker.clears, [20] * 10)
         self.assertEqual([r.getMessage() for r in logged.records],
-                         ["tab1 removing: 12 13 14 15 16 17 18 19 20 21 dB the last 10 s, the song 199 ppm fast "
-                          "against its copy, +0.04 samples off"])
+                         ["tab1 removing: 12 13 14 15 16 17 18 19 20 21 dB the last 10 s (left ? ? ? ? ? ? ? ? ? ?, "
+                          "right ? ? ? ? ? ? ? ? ? ?; song heard at ?/?), the song 199 ppm fast against its copy, "
+                          "+0.04 samples off"])
+
+    def test_each_ears_removal_is_logged_and_a_canceller_made_afresh_is_said(self):
+        with self.assertLogs("mor.filter", "INFO") as logged:
+            for second in range(10):
+                self.session.removal({"type": "removal", "removed": 3.0, "ears": [20.0, 0.4],
+                                      "fresh": [1] if second == 4 else [], "volumes": [0.98, 0.012]})
+        lines = [r.getMessage() for r in logged.records]
+        self.assertEqual(lines[0], "tab1 the right ear took nothing out while the other did (its canceller heard the "
+                                   "song at 0.012, the other's at 0.980): it starts afresh")
+        self.assertEqual(lines[1], "tab1 removing: 3 3 3 3 3 3 3 3 3 3 dB the last 10 s (left 20 20 20 20 20 20 20 20 "
+                                   "20 20, right 0 0 0 0 0 0 0 0 0 0; song heard at 0.980/0.012), the song ? ppm fast "
+                                   "against its copy")
 
     def test_a_new_song_sends_its_copy_first_then_its_place(self):
         sound = (np.arange(2 * 10, dtype=np.int16).reshape(2, 10))

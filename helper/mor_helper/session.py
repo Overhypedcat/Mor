@@ -67,6 +67,7 @@ class FilterSession:
         self.told = None  # the Playing the tab was last told
         self.seq = 0
         self.removals = []  # dB turned down each second since the last log line
+        self.ear_removals = []  # the same for each ear: [left, right] (None: not told, an older tab)
 
     def _tell(self, text):
         """A status line to the tab, and (but Shazam's countdown) to the log: what the filter did, step by step."""
@@ -180,13 +181,28 @@ class FilterSession:
         if feed:
             feed(removed, clear)
         self.removals.append(removed)
+        ears = message.get("ears")
+        ears = ears if isinstance(ears, list) and len(ears) == 2 else [None, None]
+        self.ear_removals.append([db if isinstance(db, (int, float)) and math.isfinite(db) else None for db in ears])
+        volumes = message.get("volumes")
+        volumes = volumes if isinstance(volumes, list) and len(volumes) == 2 else [None, None]
+        hear = lambda v: f"{v:.3f}" if isinstance(v, (int, float)) and math.isfinite(v) else "?"
+        for ch in message.get("fresh") or []:
+            if ch in (0, 1):
+                log.info("%s the %s ear took nothing out while the other did (its canceller heard the song at %s, the "
+                         "other's at %s): it starts afresh", self.sid, ("left", "right")[ch], hear(volumes[ch]),
+                         hear(volumes[1 - ch]))
         if len(self.removals) >= REMOVAL_LOG_S:
             rate, gap = message.get("rate"), message.get("gap")
-            log.info("%s removing: %s dB the last %d s, the song %s ppm fast against its copy%s", self.sid,
-                     " ".join(f"{r:.0f}" for r in self.removals), len(self.removals),
+            each = lambda ch: " ".join("?" if e[ch] is None else f"{e[ch]:.0f}" for e in self.ear_removals)
+            log.info("%s removing: %s dB the last %d s (left %s, right %s; song heard at %s/%s), the song %s ppm "
+                     "fast against its copy%s",
+                     self.sid, " ".join(f"{r:.0f}" for r in self.removals), len(self.removals), each(0), each(1),
+                     hear(volumes[0]), hear(volumes[1]),
                      f"{rate * 1e6:.0f}" if isinstance(rate, (int, float)) else "?",
                      f", {gap:+.2f} samples off" if isinstance(gap, (int, float)) else "")
             self.removals = []
+            self.ear_removals = []
 
     def broken(self, text):
         """The tab's filter broke (the sound goes through unfiltered from now on): said, and it stays said."""

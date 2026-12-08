@@ -325,7 +325,8 @@
     if (message.type === "heard") tell({ type: "heard", sid, samples: message.samples });
     else if (message.type === "broken") tell({ type: "broken", sid, text: message.text });
     else if (message.type === "removal") {
-      tell({ type: "removal", sid, removed: message.removed, clear: message.clear, rate: message.rate, gap: message.gap });
+      tell({ type: "removal", sid, removed: message.removed, clear: message.clear, rate: message.rate, gap: message.gap,
+        ears: message.ears, fresh: message.fresh, volumes: message.volumes });
     }
     else if (message.type === "broken-copy") {
       tell({ type: "broken", sid, text: "Copy incomplete | The song's copy didn't arrive whole, the filter waits "
