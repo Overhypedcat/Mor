@@ -113,18 +113,29 @@ test("the cover blacks out the player with the time, hides the label, and comes 
   assert.deepStrictEqual(player.children, [], "nothing left over the player");
 });
 
-test("while the cover is on, only Twitch's control bar and its menus take clicks on the player", () => {
-  const { passes } = require("../content/ad-banner.js");
-  // (an element whose closest() answers from the selectors it is inside)
-  const at = (...inside) => ({ closest: (selector) => (inside.some((part) => selector.includes(part)) ? {} : null) });
-  assert.ok(passes(at('[data-a-target="player-controls"]')), "the control bar: pause, sound, fullscreen");
-  assert.ok(passes(at('[data-a-target^="player-settings"]')), "the settings menu");
-  assert.ok(passes(at('[role="menu"]')));
-  assert.ok(!passes(at()), "Twitch's click layer, the ad, the picture");
-  assert.ok(!passes(null));
-  for (const type of ["click", "dblclick", "mousedown", "mouseup", "pointerdown", "pointerup", "auxclick"]) {
+test("while the cover is on, nothing on the player takes a click, and its hotkeys don't work", () => {
+  const { typing, hotkey, COVER_KEYS } = require("../content/ad-banner.js");
+  assert.strictEqual(require("../content/ad-banner.js").passes, undefined, "no part of the player is let through");
+  for (const type of ["click", "dblclick", "mousedown", "mouseup", "pointerdown", "pointerup", "auxclick", "wheel"]) {
     assert.ok(COVER_STOPS.includes(type), type);
   }
+  for (const type of ["keydown", "keypress", "keyup"]) assert.ok(COVER_KEYS.includes(type), type);
+  // (an element whose closest() answers from the selectors it is inside)
+  const at = (...inside) => ({ closest: (selector) => (inside.some((part) => selector.includes(part)) ? {} : null) });
+  assert.ok(typing(at("textarea")), "a field goes on taking keys");
+  assert.ok(typing(at("input")));
+  assert.ok(typing({ isContentEditable: true, closest: () => null }), "the chat (contenteditable, any kind)");
+  assert.ok(!typing(at()));
+  assert.ok(!typing(null));
+  const page = { body: { id: "body" }, documentElement: { id: "html" } };
+  const inPlayer = at();
+  const player = { contains: (node) => node === inPlayer };
+  assert.ok(hotkey(page.body, player, page), "a key with nothing focused works the player: kept from the page");
+  assert.ok(hotkey(page.documentElement, player, page));
+  assert.ok(hotkey(inPlayer, player, page), "a key on the player");
+  assert.ok(!hotkey(at(), player, page), "a key in a menu or dialog of the page goes on working (Escape, arrows)");
+  assert.ok(!hotkey({ isContentEditable: true, closest: () => null }, player, page), "typing in the chat");
+  assert.ok(!hotkey(null, player, page));
   const banner = new Banner();
   assert.strictEqual(banner.host.style.set["pointer-events"], "none !important", "the banner itself takes no click");
 });

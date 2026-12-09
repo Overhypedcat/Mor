@@ -13,7 +13,7 @@
 > - `## Screens` sketches each page on a frame of `frame` pixels: shapes at `x,y` with size `WxH`, later ones drawn on top, a shape inside another listed under it. The sketch is a reference: build the page responsive, as each shape's text and `note` say.
 > - In a screen, `-> P5` goes to page P5, or opens it if it is a dialog, sheet or pop-up; `=> P7` sends to part P7; `-> close` closes the dialog it is on.
 
-Status: 2.1.2 released, 2026-12-08: an ear whose song removal locked itself out (the song left in one ear) starts its learning over. 2.1.1: an unlocked stream stays 1440p when its player is restarted (7TV's restart button). 2.1.0: the Ear condom (a loudness limiter with a live graph in the hub); Shazam clips 5 s first, then 10 s; the pill counts down to the next clip; the song's name on hover and in the hub while it's removed; the hub counts the ad breaks blocked since install.
+Status: 2.1.3, 2026-12-10: a break's end pauses and plays Twitch's player instead of restarting it (a restart is a new session, which Twitch gave an ad at once); an ad no copy is free of plays covered and muted instead of the stream standing still (Twitch's player reloaded itself into a longer pre-roll); nothing on a covered player takes a click, scroll or hotkey; a stream Twitch's player leaves paused when it loads is played. 2.1.2, 2026-12-08: an ear whose song removal locked itself out (the song left in one ear) starts its learning over. 2.1.1: an unlocked stream stays 1440p when its player is restarted (7TV's restart button). 2.1.0: the Ear condom (a loudness limiter with a live graph in the hub); Shazam clips 5 s first, then 10 s; the pill counts down to the next clip; the song's name on hover and in the hub while it's removed; the hub counts the ad breaks blocked since install.
 
 ## Overview
 Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ads are replaced by the stream itself, the songs a streamer plays can be taken out of the stream's sound, loud moments are turned down to a limit the viewer sets (the Ear condom), and 1440p is unlocked through the viewer's own WireGuard VPN. It is a Firefox extension, whose popup (the hub) is where everything is switched and seen, plus a windowless Windows helper that runs only while the extension needs it. The ad blocker and the Ear condom live entirely in the extension; the music filter and the unlock need the helper.
@@ -61,9 +61,9 @@ Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ad
 ### P6: Twitch page scripts
 - kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
 - in: P2 [Mor extension]
-- does: Mor inside the Twitch page (content/twitch.js, ad-banner.js, media-watch.js, player-restart.js, player-row.js): takes the stream's sound through the music filter and then the Ear condom (either alone), shows Mor's words on the player, covers ads, restarts Twitch's player after a break
+- does: Mor inside the Twitch page (content/twitch.js, ad-banner.js, media-watch.js, player-restart.js, autoplay.js, player-row.js): takes the stream's sound through the music filter and then the Ear condom (either alone), shows Mor's words on the player, covers ads, pauses and plays Twitch's player after a break, plays a stream Twitch left paused when it loaded
 - trigger: A Twitch channel page loading, the player's video changing, messages from the background
-- result: The music filter's few words in Twitch's control bar ("Listening in 12 s" counting down to the next clip, "Listening" while it's heard; the song's name as the tooltip while "Removing song"); the Ear condom's levels to the hub while it's open; the ad blocker's label at the player's top left ("Blocking ads (720p)" while a copy plays in the ad's place, "Waiting for ad-free feed" while the player waits); the black ad cover with "Ad ends in m:ss" and the sound off, during which only Twitch's control bar and its menus take clicks on the player; a player restart at a break's end so sound and picture are in step; the player's sound-picture positions in the ad blocker's log
+- result: The music filter's few words in Twitch's control bar ("Listening in 12 s" counting down to the next clip, "Listening" while it's heard; the song's name as the tooltip while "Removing song"); the Ear condom's levels to the hub while it's open; the ad blocker's label at the player's top left ("Blocking ads (720p)" while a copy plays in the ad's place, "Waiting for ad-free feed" while the player waits); the black ad cover with "Ad ends in m:ss" and the sound off, during which nothing on the player takes a click, scroll or hotkey (the chat still takes typing); a pause and play of Twitch's player at a break's end so sound and picture are in step (left paused if the viewer paused it); a stream left paused in its first seconds after loading played (never one the viewer paused); the player's sound-picture positions in the ad blocker's log
 - tech.language: JavaScript
 - tech.runtime: Content scripts on www.twitch.tv and m.twitch.tv
 
@@ -131,7 +131,7 @@ Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ad
 - kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
 - in: P10 [Mor Helper]
 - does: Asks Twitch for the stream's list of qualities through the viewer's WireGuard VPN (unlock.py, vpn.py)
-- trigger: A stream's first playlist request in a tab, and each one after it from the same player while the stream plays unlocked (the player started over: Mor's restart after a break, 7TV's restart button), while the unlock is on
+- trigger: A stream's first playlist request in a tab, and each one after it from the same player while the stream plays unlocked (the player started over: 7TV's restart button), while the unlock is on
 - result: Twitch's list as seen through the VPN (streamlink over wireproxy, its token as the popout player's while the ad blocker is on), and a SOCKS port for the tab's video; a tunnel another tab uses is never stopped or moved by an ask
 - tech.language: Python
 - tech.runtime: The helper's process, with wireproxy
@@ -233,14 +233,14 @@ Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ad
 - S4 question by P5 [Ad blocker]: Is one of the copies free of the ad?
   - "yes" -> S9
   - "no" -> S5
-- S5 step by P5 [Ad blocker]: The ad is cut out and the player waits on what it has, with "Waiting for ad-free feed" on it; once a search finds no copy, the still player is covered black with "Ad ends in m:ss" counted by the clock and why it waits; the copies are asked again every 4 s
-- S6 question by P5 [Ad blocker]: Does the player still have something to play?
+- S5 step by P5 [Ad blocker]: While the search runs, the ad is held back and the player waits on what it has, with "Waiting for ad-free feed" on it; the copies are asked again every 4 s
+- S6 question by P5 [Ad blocker]: Is a search for a copy still running (and the player has something to wait on)?
   - "yes" -> S4
   - "no" -> S7
-- S7 step by P6 [Twitch page scripts]: The ad plays covered black, its sound off, with "Ad ends in m:ss" counted on the video's own time; a click on the cover goes no further; the hub says the ad wasn't blocked and why
-- S8 end by P6 [Twitch page scripts]: At the break's end Twitch's player restarts so sound and picture are in step, and the cover goes
+- S7 step by P6 [Twitch page scripts]: The ad plays covered black, its sound off, with "Ad ends in m:ss" counted on the video's own time; nothing on the player takes a click, scroll or hotkey; the hub says the ad wasn't blocked and why; a copy found later takes over
+- S8 end by P6 [Twitch page scripts]: At the break's end Twitch's player is paused and played again in the same session so sound and picture are in step, and the cover goes with the ad's count
 - S9 step by P5 [Ad blocker]: The player gets the clean copy's pieces in place of the ad's, numbered on from its own, with "Blocking ads" at its top left
-- S10 end by P6 [Twitch page scripts]: At the break's end Twitch's player restarts so sound and picture are in step
+- S10 end by P6 [Twitch page scripts]: At the break's end Twitch's player is paused and played again in the same session so sound and picture are in step
 
 ### F2: A song is taken out
 - S11 step by P6 [Twitch page scripts]: With the filter on for the channel, the stream's sound goes to the helper

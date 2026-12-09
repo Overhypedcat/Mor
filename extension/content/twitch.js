@@ -54,7 +54,10 @@
   // stands still on its ad, cut out) is counted by the clock, as its picture doesn't move; a playing ad by the
   // picture's own progress.
   let covering = null;
-  let shielded = null; // the covered player's container, whose clicks are kept from the page (AdBanner.passes)
+  let breakEnd = null; // storage debugBreakEnd, for trying out (see "restart-player")
+  let pausePlayAfterCover = null; // the channel whose break ended while its ad was still covered
+  let coverPausedByViewer = false; // the player paused while covered (a media key): not played again under it
+  let shielded = null; // the covered player's container: nothing on it reaches the page (AdBanner.COVER_STOPS)
   const COVER_MARGIN_MS = 2000; // the cover stays this long past the end it counts to (the newest segment isn't
   // buffered yet when the time is counted)
   const COVER_STALE_MS = 15000; // a cover with no end given, not told again for this long, is dropped
@@ -305,6 +308,12 @@
     tick();
   }
   browser.storage.local.get(["guardOn", "guardDb"]).then(setGuard, () => {});
+  // what an ad break's end does to Twitch's player, for trying out (storage debugBreakEnd: "restart", "none";
+  // anything else: pause/play)
+  browser.storage.local.get("debugBreakEnd").then((stored) => { breakEnd = stored.debugBreakEnd || null; }, () => {});
+  browser.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.debugBreakEnd) breakEnd = changes.debugBreakEnd.newValue || null;
+  });
   browser.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !(changes.guardOn || changes.guardDb)) return;
     setGuard({ guardOn: changes.guardOn ? changes.guardOn.newValue : undefined,
@@ -371,13 +380,25 @@
       node.port.postMessage({ type: "playing", seq: message.seq, playing: message.playing });
     } else if (message.type === "snapshot") { // for a report: how the page is now
       tell({ type: "snapshot", id: message.id, data: snapshot() });
-    } else if (message.type === "restart-player") { // an ad break's end: Twitch's player starts again, in step
+    } else if (message.type === "restart-player") { // an ad break's end: Twitch's player's sound back in step
       const page = window.wrappedJSObject || window;
       const video = watchedVideo();
-      const done = MorPlayerRestart.restart(video && (video.wrappedJSObject || video), page,
-        typeof cloneInto === "function" ? cloneInto : undefined);
-      // (started live, past the ad: its cover goes now; not started, its count runs on to the ad's end)
-      if (done.ok) {
+      const own = video && (video.wrappedJSObject || video);
+      // Paused and played at once, in the same session: its sound output starts anew with the picture. Started
+      // again instead (setSrc), it would be a new session, which Twitch gives an ad at once (user, 2026-12-09: an
+      // extra break after every break). (For trying out: storage debugBreakEnd "restart" or "none".)
+      const restarting = breakEnd === "restart";
+      // (an ad still covered, its sound off: paused and played once the cover is off, so Twitch's player can't
+      // put its own sound back on under the cover; answered then)
+      if (!restarting && breakEnd !== "none" && shielded) {
+        pausePlayAfterCover = channel;
+        return;
+      }
+      const done = breakEnd === "none" ? { ok: true, how: "nothing (debugBreakEnd)" }
+        : restarting ? MorPlayerRestart.restart(own, page, typeof cloneInto === "function" ? cloneInto : undefined)
+          : MorPlayerRestart.pausePlay(own, page);
+      // (started again, live past the ad: its cover goes now; otherwise its count runs on to the ad's end)
+      if (done.ok && restarting) {
         covering = null;
         showBanner();
       }
@@ -488,6 +509,16 @@
   function tellPaused() {
     if (node && video) node.port.postMessage({ type: "paused", paused: video.paused || stalled || covered });
   }
+  // (a pause while the cover is on, with the picture kept, comes from outside the page, a media key: the viewer's,
+  // kept until they play again; a pause of Twitch's reloading its player has no picture left and isn't theirs)
+  for (const kind of ["pause", "play", "playing"]) {
+    document.addEventListener(kind, (event) => {
+      const target = event.target;
+      if (!shielded || !(target instanceof HTMLVideoElement)
+        || (target.closest(".video-player__container") || target.parentElement) !== shielded) return;
+      coverPausedByViewer = kind === "pause" && target.paused && target.readyState >= 2;
+    }, true);
+  }
   for (const kind of ["pause", "play", "playing", "waiting", "emptied"]) {
     document.addEventListener(kind, (event) => {
       if (event.target !== video) return;
@@ -496,6 +527,57 @@
       tellPaused();
     }, true);
   }
+  // A stream Twitch's player left paused when it loaded is played (MorAutoplay): tried for its first seconds only,
+  // never once the viewer paused it (a pause right after their click on the player or a key not typed in a field).
+  const starter = new MorAutoplay.Starter();
+  // (a video already there when Mor starts counts only if it never played: Mor installed or updated while a stream
+  // the viewer paused is open leaves it paused)
+  for (const found of document.querySelectorAll("video")) {
+    if (!found.played || found.played.length === 0) starter.loaded(found, Date.now(), Mor.pageChannel(location.href));
+  }
+  document.addEventListener("loadstart", (event) => {
+    if (event.target instanceof HTMLVideoElement) starter.loaded(event.target, Date.now(), Mor.pageChannel(location.href));
+  }, true);
+  document.addEventListener("pause", (event) => {
+    if (event.target instanceof HTMLVideoElement) starter.paused(event.target, Date.now());
+  }, true);
+  document.addEventListener("pointerdown", (event) => {
+    const target = event.target;
+    if (event.isTrusted && target && typeof target.closest === "function" && target.closest("[data-a-player-type]")) {
+      starter.input(Date.now());
+    }
+  }, true);
+  document.addEventListener("keydown", (event) => {
+    if (event.isTrusted && !AdBanner.typing(event.target)) starter.input(Date.now());
+  }, true);
+  function playerNote(text) {
+    browser.runtime.sendMessage({ type: "media-note", text }).catch(() => {});
+  }
+  function autoplay() {
+    if (channel === null) return; // (a channel's stream only: not a video, a clip or the front page)
+    const v = watchedVideo();
+    const player = v && v.closest("[data-a-player-type]");
+    if (!player || player.getAttribute("data-a-player-type") !== "site") return;
+    const what = starter.next(v, Date.now(), document.visibilityState === "visible");
+    const tries = starter.tries(v);
+    if (what === "play") {
+      const done = MorPlayerRestart.play(v.wrappedJSObject || v, window.wrappedJSObject || window);
+      // (Twitch's player not found, or told twice already: the video itself, whose answer says why it won't)
+      if (!done.ok || tries > 2) {
+        v.play().catch((error) => playerNote(`Playing the stream left paused was refused: ${error && error.name}: `
+          + `${error && error.message}`));
+      }
+      playerNote(`Stream left paused at its start: played by Mor (${done.ok ? done.how : `the video itself; ${done.why}`}), `
+        + `try ${tries}`);
+    } else if (what === "gave-up") {
+      playerNote(`Stream still paused after ${tries} tries to play it: left for the viewer's play button (Firefox may `
+        + "block sound playing by itself on twitch.tv: the address bar's site permissions allow it)");
+    }
+  }
+  for (const kind of ["loadeddata", "canplay"]) { // (at once, not on the next tick)
+    document.addEventListener(kind, (event) => { if (event.target instanceof HTMLVideoElement) autoplay(); }, true);
+  }
+
   // a click is what lets the page play sound: the filter can start then, if it was waiting for one
   for (const kind of ["pointerdown", "keydown"]) {
     document.addEventListener(kind, () => { if (audioProblem) startAgain(); }, true);
@@ -589,20 +671,47 @@
       tellPaused();
     }
     silence(time != null ? v : null);
+    // (nothing on the covered player takes a click, its play button neither: a paused one under the cover, its sound
+    // off, is played, or the ad's count, which goes by its picture, would never end)
+    // (Twitch's player told first, so its own state and controls agree; a pause made under the cover, by a media
+    // key, stays: the count stands with it)
+    if (time != null && !covering.byClock && v.paused && v.readyState >= 3 && !coverPausedByViewer) {
+      const done = MorPlayerRestart.play(v.wrappedJSObject || v, window.wrappedJSObject || window);
+      if (!done.ok) v.play().catch(() => {});
+    }
+    if (time == null) coverPausedByViewer = false;
+    if (time == null && pausePlayAfterCover !== null) {
+      const same = pausePlayAfterCover === channel;
+      pausePlayAfterCover = null;
+      // (Twitch's page moved on to another channel or page under the cover: that stream is gone, nothing to do)
+      const target = v || watchedVideo();
+      const done = !same ? { ok: true, how: "skipped, the page moved on under the cover" }
+        : MorPlayerRestart.pausePlay(target && (target.wrappedJSObject || target), window.wrappedJSObject || window);
+      tell({ type: "player-restart", ok: done.ok, why: done.why || null, how: done.how || null });
+    }
     banner.show(container, time != null ? null : text, container ? headerReach(container) : 0);
   }
 
-  // While the cover is on, a click on the player goes no further than here (the window, before the page's own
-  // handlers), unless it is on Twitch's control bar or a menu it opened: the ad can't be clicked through, nor the
-  // stream paused from the black.
+  // While the cover is on, a click or scroll on the player goes no further than here (the window, before the page's
+  // own handlers): nothing under the cover can be clicked, the ad's link nor Twitch's controls.
   for (const type of AdBanner.COVER_STOPS) {
     window.addEventListener(type, (event) => {
       const target = event.target;
       if (!shielded || !shielded.isConnected || !target || typeof target.nodeType !== "number"
         || !shielded.contains(target)) return;
-      if (AdBanner.passes(target)) return;
       event.stopImmediatePropagation();
-      if (event.cancelable && type !== "contextmenu") event.preventDefault();
+      // (a wheel listener on the window is passive in Firefox: kept from the page, the page still scrolls)
+      if (event.cancelable && type !== "contextmenu" && type !== "wheel") event.preventDefault();
+    }, true);
+  }
+  // ...nor its hotkeys (the browser's own shortcuts, typing in the chat, keys in the page's menus still work: only
+  // the page's handlers are kept from a key on the player or the bare page).
+  for (const type of AdBanner.COVER_KEYS) {
+    window.addEventListener(type, (event) => {
+      if (!shielded || !shielded.isConnected) return;
+      const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+      if (!AdBanner.hotkey(path[0] || event.target, shielded, document)) return;
+      event.stopImmediatePropagation();
     }, true);
   }
 
@@ -656,4 +765,5 @@
   setInterval(tick, 500);
   setInterval(showRow, 100);
   setInterval(showBanner, 500);
+  setInterval(autoplay, 250);
 })();

@@ -14,6 +14,7 @@ class Node {
 
 function load() {
   const sent = [];
+  const notes = []; // (what the page told the log: media-note)
   const listeners = [];
   const videos = [];
   const sources = [];
@@ -79,6 +80,7 @@ function load() {
       return frame;
     },
     documentElement: { append: (frame) => { frame.isConnected = true; } },
+    body: { nodeType: 1, id: "body" },
   };
   // What the page started is done: no wait of its left, and a few turns after for what follows them (promises).
   // Never a guess at how long that takes on a busy machine; given up on, loudly, after 2 s.
@@ -100,6 +102,7 @@ function load() {
       runtime: {
         connect: () => ({ postMessage: (m) => sent.push(m), onMessage: { addListener: (fn) => listeners.push(fn) } }),
         getURL: (p) => `moz-extension://x/${p}`,
+        sendMessage: async (m) => { notes.push(m); },
         onConnect: { addListener: (fn) => connectListeners.push(fn) },
       },
       storage: {
@@ -132,8 +135,11 @@ function load() {
   // (the window's own listeners: the clicks kept from the page under a covered ad)
   const windowListeners = {};
   sandbox.addEventListener = (kind, fn, capture) => { (windowListeners[kind] = windowListeners[kind] || []).push({ fn, capture }); };
+  sandbox.HTMLVideoElement = class {};
+  document.visibilityState = "visible";
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../lib/shared.js"), "utf8"), sandbox);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../content/autoplay.js"), "utf8"), sandbox);
   // the player's row needs a real page; here it's a stand-in that draws nothing
   vm.runInContext("var PlayerRow = { Row: class { constructor(onRetry) { this.onRetry = onRetry; rows.push(this); } "
     + "place() {} remove() {} update(model) { this.model = model; } } };", sandbox);
@@ -143,10 +149,14 @@ function load() {
     + "Banner: class { constructor() { banners.push(this); this.time = null; } "
     + "show(container, text, below) { this.container = container; this.text = text; this.below = below; } "
     + "cover(container, time, why) { this.coverOn = container; this.time = time; this.why = why; } }, "
-    + "passes: RealAdBanner.passes, COVER_STOPS: RealAdBanner.COVER_STOPS };", sandbox);
+    + "typing: RealAdBanner.typing, hotkey: RealAdBanner.hotkey, COVER_STOPS: RealAdBanner.COVER_STOPS, COVER_KEYS: RealAdBanner.COVER_KEYS };", sandbox);
   // starting Twitch's player again (content/player-restart.js, tested on its own): what it was asked
-  vm.runInContext("var restarted = []; var MorPlayerRestart = { restart: (video, page) => { restarted.push(video); "
-    + "return video ? { ok: true, how: 'setSrc' } : { ok: false, why: 'no stream is playing on the page' }; } };", sandbox);
+  vm.runInContext("var restarted = []; var pausePlayed = []; var played = []; var MorPlayerRestart = { "
+    + "restart: (video, page) => { restarted.push(video); "
+    + "return video ? { ok: true, how: 'setSrc' } : { ok: false, why: 'no stream is playing on the page' }; }, "
+    + "pausePlay: (video, page) => { pausePlayed.push(video); "
+    + "return video ? { ok: true, how: 'pause/play' } : { ok: false, why: 'no stream is playing on the page' }; }, "
+    + "play: (video, page) => { played.push(video); return { ok: true, how: \"Twitch's player\" }; } };", sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../content/twitch.js"), "utf8"), sandbox);
   const video = (id, size = 1000) => {
     // Twitch's player around it, its controls, their right group; header: Twitch's own header over the player;
@@ -154,12 +164,13 @@ function load() {
     const within = { header: null, notice: null, isConnected: true, contains: (node) => !!node && node.inside === id,
       querySelector: (selector) => (selector === ".top-bar" ? within.header : selector === ".disclosure-card" ? within.notice : within),
       getAttribute: () => (id === "preview" ? "frontpage" : "site"), getBoundingClientRect: () => ({ top: 10 }) };
-    return { id, paused: false, readyState: 4, muted: false, currentTime: 100,
+    return { id, paused: false, readyState: 4, muted: false, currentTime: 100, plays: 0,
+      play() { this.plays += 1; return Promise.resolve(); },
       buffered: { length: 1, end: () => 103 }, // (the picture 3 s behind the newest video it has)
       getBoundingClientRect: () => ({ width: size, height: size / 2 }), closest: () => within };
   };
   return {
-    sandbox, sent, videos, sources, nodes, context, contexts, frames, page, video, sound, clock, banners, intervals,
+    sandbox, sent, notes, pageListeners, videos, sources, nodes, context, contexts, frames, page, video, sound, clock, banners, intervals,
     // a click as the window sees it first: whether the page would get it
     clickOn: (target, type = "click") => {
       let stopped = false;
@@ -180,6 +191,9 @@ function load() {
     problems: () => sent.filter((m) => m.type === "audio").map((m) => m.problem),
     deviceChange: async () => { for (const fn of pageListeners["device:devicechange"] || []) fn({}); await settle(); },
     restarted: () => sandbox.restarted,
+    pausePlayed: () => sandbox.pausePlayed,
+    played: () => sandbox.played,
+    autoplay: () => intervals[3](), // (the check for a stream left paused at its start)
     // the hub setting the Ear condom
     store: async (values) => {
       const changes = {};
@@ -421,14 +435,20 @@ test("the ad blocker's banner shows on the player while an ad is blocked, and go
   assert.strictEqual(t.banners.length, 1);
 });
 
-test("the ad blocker's ask to start Twitch's player again goes to the stream being watched, and is answered", async () => {
+test("a break's end pauses and plays the stream being watched (no restart: a new session brings an ad), and is answered", async () => {
   const t = load();
   t.videos.push(t.video("preview", 300), t.video("main", 1000));
   await t.say({ type: "restart-player" });
+  assert.strictEqual(t.restarted().length, 0, "not started again");
+  assert.strictEqual(t.pausePlayed().length, 1);
+  assert.strictEqual(t.pausePlayed()[0].id, "main");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.sent.filter((m) => m.type === "player-restart"))),
+    [{ type: "player-restart", ok: true, why: null, how: "pause/play" }]);
+  // (for trying out, the restart can still be had)
+  await t.store({ debugBreakEnd: "restart" });
+  await t.say({ type: "restart-player" });
   assert.strictEqual(t.restarted().length, 1);
   assert.strictEqual(t.restarted()[0].id, "main");
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.sent.filter((m) => m.type === "player-restart"))),
-    [{ type: "player-restart", ok: true, why: null, how: "setSrc" }]);
 });
 
 test("an ad no copy could replace is covered black with its time left, its sound off, and both undone after", async () => {
@@ -508,7 +528,7 @@ test("the filter's removal goes to the background with the tab's session", async
     { type: "removal", sid: start.sid, removed: 12.5, clear: 18, rate: 2e-4, gap: 0.1, ears: [20, 0.4], fresh: [1], volumes: [0.9, 0.01] });
 });
 
-test("while an ad is covered, clicks on the player reach only Twitch's control bar; after, all of them again", async () => {
+test("while an ad is covered, nothing on the player takes a click, nor its hotkeys; after, all of them again", async () => {
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
@@ -520,16 +540,25 @@ test("while an ad is covered, clicks on the player reach only Twitch's control b
   const chat = element(null);
   assert.ok(t.clickOn(picture), "no cover: the page gets the click");
   await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
-  for (const type of ["click", "dblclick", "mousedown", "pointerdown", "mouseup", "pointerup", "auxclick"]) {
+  for (const type of ["click", "dblclick", "mousedown", "pointerdown", "mouseup", "pointerup", "auxclick", "wheel"]) {
     assert.ok(!t.clickOn(picture, type), `the ad and Twitch's click layer get no ${type}`);
   }
-  assert.ok(t.clickOn(pause), "the control bar still works");
+  assert.ok(!t.clickOn(pause), "nor Twitch's control bar: it's a cover");
+  const page = t.sandbox.document.body;
+  const chatBox = { nodeType: 1, isContentEditable: true, closest: () => null };
+  const menu = { nodeType: 1, closest: () => null };
+  assert.ok(!t.clickOn(page, "keydown"), "a hotkey (space, m, f) pressed with nothing focused doesn't reach Twitch");
+  assert.ok(!t.clickOn(picture, "keydown"), "nor one pressed on the player");
+  assert.ok(t.clickOn(chatBox, "keydown"), "typing in the chat still works");
+  assert.ok(t.clickOn(menu, "keydown"), "keys in the page's menus (Escape, arrows) still work");
   assert.ok(t.clickOn(chat), "nothing off the player is touched");
   assert.ok(t.clickOn({ inside: "stream" }), "not an element (the window, a text node's stand-in)");
   stream.currentTime = 131.5; // the ad over: the cover comes off
   t.intervals[2]();
   assert.strictEqual(t.banners[0].time, null);
   assert.ok(t.clickOn(picture), "the player takes clicks again");
+  assert.ok(t.clickOn(pause), "its control bar too");
+  assert.ok(t.clickOn(page, "keydown"), "and its hotkeys");
 });
 
 test("the viewer's own mute stays after a covered ad, and an unmute during it is the viewer's", async () => {
@@ -562,6 +591,9 @@ test("a covered ad's time stands while the player is paused, and the cover is on
   t.clock.ahead = 60000; // a minute paused (or stalled, or playing out what it has while nothing new comes)
   t.intervals[2]();
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
+  assert.ok(t.played().length >= 1, "nothing on the covered player takes a click: a paused one is played (by Twitch's "
+    + "player, so its controls agree), its sound off");
+  assert.strictEqual(t.played()[0].id, "stream");
   stream.paused = false;
   stream.currentTime = 110; // 10 s played on
   t.intervals[2]();
@@ -652,6 +684,7 @@ test("Twitch's player started again after a covered ad takes the cover off at on
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
+  await t.store({ debugBreakEnd: "restart" });
   await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
   await t.say({ type: "ads", banner: null, until: 0, cover: null });
   await t.say({ type: "restart-player" });
@@ -660,11 +693,10 @@ test("Twitch's player started again after a covered ad takes the cover off at on
   assert.strictEqual(stream.muted, false);
 });
 
-test("a restart of Twitch's player that fails leaves a covered ad covered to the end of its count", async () => {
+test("a pause/play after a covered ad leaves it covered to the end of its count", async () => {
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
-  vm.runInContext("MorPlayerRestart.restart = () => ({ ok: false, why: 'not found' });", t.sandbox);
   await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
   await t.say({ type: "ads", banner: null, until: 0, cover: null });
   await t.say({ type: "restart-player" });
@@ -875,4 +907,98 @@ test("switched off and on again after the sound couldn't start: tried at once, n
   t.clock.ahead = 1000;
   await t.store({ guardOn: true });
   assert.ok(t.nodes.some((n) => n.name === "guard"));
+});
+
+test("a channel's stream left paused when it loaded is played; one the viewer paused, or a preview, is left alone", async () => {
+  const t = load();
+  await t.settle();
+  const main = Object.setPrototypeOf(t.video("main", 1000), t.sandbox.HTMLVideoElement.prototype);
+  main.paused = true;
+  t.videos.push(main);
+  t.dispatch("loadstart", main);
+  t.autoplay();
+  assert.strictEqual(t.played().length, 1, "played at once");
+  assert.strictEqual(t.played()[0].id, "main");
+  assert.ok(t.notes.some((m) => m.type === "media-note" && /left paused at its start: played by Mor/.test(m.text)));
+  main.paused = false; // it plays
+  t.autoplay();
+  // the viewer pauses it (a key, then the pause): left paused
+  t.dispatch("loadstart", main);
+  main.paused = false;
+  t.autoplay();
+  for (const fn of t.pageListeners.keydown || []) fn({ isTrusted: true, target: { closest: () => null } });
+  main.paused = true;
+  t.dispatch("pause", main);
+  t.clock.ahead = 2000;
+  t.autoplay();
+  assert.strictEqual(t.played().length, 1, "the viewer's pause stays");
+  // a preview on the front page isn't the stream: never played
+  const preview = Object.setPrototypeOf(t.video("preview", 2000), t.sandbox.HTMLVideoElement.prototype);
+  preview.paused = true;
+  t.videos.splice(0, t.videos.length, preview);
+  t.dispatch("loadstart", preview);
+  t.autoplay();
+  assert.strictEqual(t.played().length, 1);
+});
+
+test("a break's end that comes while its ad is still covered pauses and plays the player once the cover is off", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
+  await t.say({ type: "restart-player" });
+  assert.strictEqual(t.pausePlayed().length, 0, "not under the cover: Twitch's player could put its sound back on");
+  assert.strictEqual(t.sent.filter((m) => m.type === "player-restart").length, 0);
+  await t.say({ type: "ads", banner: null, until: 0 });
+  stream.currentTime = 131.5; // the ad over: the cover comes off
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null);
+  assert.strictEqual(t.pausePlayed().length, 1);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.sent.filter((m) => m.type === "player-restart"))),
+    [{ type: "player-restart", ok: true, why: null, how: "pause/play" }]);
+  t.intervals[2]();
+  assert.strictEqual(t.pausePlayed().length, 1, "once");
+});
+
+test("a break's end left waiting under a cover is dropped when the page moves on to another channel", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "restart-player" });
+  t.page.href = "https://www.twitch.tv/another";
+  t.intervals[1](); // (the page's channel is read again)
+  t.intervals[0]();
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null);
+  assert.strictEqual(t.pausePlayed().length, 0, "the other channel's stream isn't paused and played");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.sent.filter((m) => m.type === "player-restart"))),
+    [{ type: "player-restart", ok: true, why: null, how: "skipped, the page moved on under the cover" }]);
+});
+
+test("a pause made under the cover (a media key) stays: the covered player isn't played again until the cover is off", async () => {
+  const t = load();
+  const stream = Object.setPrototypeOf(t.video("stream", 1200), t.sandbox.HTMLVideoElement.prototype);
+  stream.parentElement = stream.closest();
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  const before = t.played().length;
+  stream.closest = () => null; // (as the cover's container: its parent)
+  stream.paused = true;
+  t.dispatch("pause", stream);
+  t.intervals[2]();
+  assert.strictEqual(t.played().length, before);
+  // the viewer plays again (a media key), then Twitch leaves it paused: played again
+  stream.paused = false;
+  t.dispatch("play", stream);
+  stream.paused = true;
+  t.intervals[2]();
+  assert.strictEqual(t.played().length, before + 1);
+  // a pause of Twitch reloading its player (no picture left) isn't the viewer's: played again
+  stream.readyState = 0;
+  t.dispatch("pause", stream);
+  stream.readyState = 4;
+  t.intervals[2]();
+  assert.strictEqual(t.played().length, before + 2);
 });

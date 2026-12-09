@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Mor",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "description": "Twitch ad blocker, music filter and 1440p unlock: keeps ads out of live streams, takes the songs streamers play out of the sound, and plays region-locked 1440p streams through your own VPN.",
   "browser_specific_settings": {
     "gecko": {
@@ -58,7 +58,7 @@
     },
     {
       "matches": ["https://www.twitch.tv/*", "https://m.twitch.tv/*", "https://player.twitch.tv/*"],
-      "js": ["lib/shared.js", "content/player-row.js", "content/ad-banner.js", "content/player-restart.js", "content/twitch.js"],
+      "js": ["lib/shared.js", "content/player-row.js", "content/ad-banner.js", "content/player-restart.js", "content/autoplay.js", "content/twitch.js"],
       "run_at": "document_idle",
       "all_frames": false
     }

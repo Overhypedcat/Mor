@@ -76,8 +76,8 @@ const MorAdblock = (() => {
     backups: ["No ad-free copy", "No ad-free copy of the stream could be had"],
     failed: ["Ad blocker failed", "A playlist couldn't be worked on, ads may play"],
     playlist: ["Needs an update", "A live stream's playlist Mor doesn't know, ads may play"],
-    restarts: ["Sound may lag", "Twitch's player wasn't started again after this ad break, so its sound may be out of step with the picture; loading the page again puts it back"],
-    restart: ["Sound may lag", "Twitch's player couldn't be started again after the ad break, so its sound may be out of step with the picture; loading the page again puts it back"],
+    restarts: ["Sound may lag", "Twitch's player wasn't paused and played again after this ad break, so its sound may be out of step with the picture; pausing and playing it puts it back"],
+    restart: ["Sound may lag", "Twitch's player couldn't be paused and played again after the ad break, so its sound may be out of step with the picture; pausing and playing it puts it back"],
   };
 
   // Problems that stay until their cause is gone, not PROBLEM_KEPT_MS: the player out of step goes on until it
@@ -851,11 +851,17 @@ const MorAdblock = (() => {
           session.copyServed = true; // (the player starts again when the break is over: restartPlayer)
           return stitcher.process(H.parseMedia(backup.playlist, backup.url), backup.playlist, `backup:${backup.playerType}`);
         }
-        // No ad-free stream (yet): the ad is cut out and the player waits on what it has, while searches go on
-        // (as Twitch Morphed). Only while the player has something to wait on (never an empty playlist: at a
-        // pre-roll that is a player starting itself again and again), and not once an ad of this break has played
-        // (its segments are the player's already).
-        if (!quality.adPlayed && stitcher.canHoldBack(playlist)) {
+        // No ad-free stream yet, but one is still being looked for: the ad is held back and the player waits on what
+        // it has, for that search only. Once a search came back with nothing, the ad plays, covered black with its
+        // sound off, while the searches go on (user, 2026-12-09: the same black for the viewer, the streamer gets
+        // the ad; a stream left standing on a cut-out ad made Twitch's player load itself again, into a fresh and
+        // longer pre-roll). Never on an empty playlist (at a pre-roll that is a player starting itself again and
+        // again), and not once an ad of this break has played (its segments are the player's already). A player
+        // on its own (no copy is ever looked for) still has its ad cut out.
+        // (an ad of this break played on any quality: none is held back, or a quality switched to mid-break would
+        // end the running cover and stand still uncovered)
+        const breakAdPlayed = [...session.qualities.values()].some((state) => state.adPlayed);
+        if (!breakAdPlayed && (waiting || session.standalone) && stitcher.canHoldBack(playlist)) {
           // (the picture stands still meanwhile: said, so it isn't taken for a hang)
           if (loud) {
             this.labelled = true;
@@ -953,14 +959,9 @@ const MorAdblock = (() => {
       }
       this.restarts.push(now);
       this.stopRestartRetry();
-      this.log(`Starting Twitch's player again on ${session.channel}, so its sound is in step after the break`);
+      this.log(`Pausing and playing Twitch's player on ${session.channel}, so its sound is in step after the break`);
       this.hold = null;
-      if (this.cover) { // (it starts live, past the ad)
-        this.cover = null;
-        this.log("Ad cover off: the player starts again past the ad");
-        this.changed();
-      }
-      this.restart();
+      this.restart(); // (a covered ad's cover stays: a pause/play plays on through the ad's end, followCover ends it)
     }
 
     // How starting the player again went (content/player-restart.js). One that didn't happen is tried again (its
@@ -968,8 +969,13 @@ const MorAdblock = (() => {
     restarted(ok, why, how) {
       if (ok) {
         this.stopRestartRetry();
-        this.log(`Twitch's player started again${how ? ` (${how})` : ""}`);
+        this.log(`Twitch's player's sound put back in step${how ? ` (${how})` : ""}`);
         if (this.problems.delete("restart")) this.changed();
+        if (this.cover && how && how.startsWith("setSrc")) { // (started again instead, for trying out: live, past the ad)
+          this.cover = null;
+          this.log("Ad cover off: the player starts again past the ad");
+          this.changed();
+        }
         return;
       }
       this.report("restart", why);
@@ -977,7 +983,7 @@ const MorAdblock = (() => {
       this.stopRestartRetry();
       const wait = RESTART_RETRY_MS[Math.min(tries, RESTART_RETRY_MS.length) - 1];
       const timer = this.timers.setTimeout(() => {
-        this.log(`Starting Twitch's player again, try ${tries + 1}`);
+        this.log(`Putting Twitch's player's sound back in step, try ${tries + 1}`);
         this.restart();
       }, wait);
       this.restartRetry = { timer, tries };

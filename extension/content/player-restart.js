@@ -44,27 +44,77 @@ const MorPlayerRestart = (() => {
 
   // video: the stream's <video> as the page has it (wrappedJSObject); page: the page's window; clone: (object,
   // page) -> the object as the page's (cloneInto). -> {ok: true, how} or {ok: false, why}
+  // The component that loads the video being watched: {loader, only (it was told apart only as the page's one
+  // player)} or {why}.
+  function loaderOf(video, page) {
+    if (!video) return { why: "no stream is playing on the page" };
+    const root = reactRoot(page);
+    if (!root) return { why: "Twitch's page isn't built the way Mor knows (it may have changed)" };
+    const loaders = findAll(root, (s) => typeof s.setSrc === "function" && s.props && s.props.mediaPlayerInstance);
+    // (the one of the video being watched; the small player in a corner or a preview has its own)
+    const own = loaders.filter((s) => videoOf(s.props.mediaPlayerInstance) === video);
+    const pick = own.length ? own : loaders.length === 1 ? loaders : [];
+    if (!pick.length) {
+      return { why: loaders.length ? "Twitch's player of this stream wasn't told apart from its others"
+        : "Twitch's player has no way to start again that Mor knows (it may have changed)" };
+    }
+    return { loader: pick[0], only: !own.length };
+  }
+
+  const failure = (error) => ({ ok: false,
+    why: `${error && error.name ? error.name : "Error"}: ${error && error.message ? error.message : error}` });
+
   function restart(video, page, clone = (object) => object) {
     try {
-      if (!video) return { ok: false, why: "no stream is playing on the page" };
-      const root = reactRoot(page);
-      if (!root) return { ok: false, why: "Twitch's page isn't built the way Mor knows (it may have changed)" };
-      const loaders = findAll(root, (s) => typeof s.setSrc === "function" && s.props && s.props.mediaPlayerInstance);
-      // (the one of the video being watched; the small player in a corner or a preview has its own)
-      const own = loaders.filter((s) => videoOf(s.props.mediaPlayerInstance) === video);
-      const pick = own.length ? own : loaders.length === 1 ? loaders : [];
-      if (!pick.length) {
-        return { ok: false, why: loaders.length ? "Twitch's player of this stream wasn't told apart from its others"
-          : "Twitch's player has no way to start again that Mor knows (it may have changed)" };
-      }
-      pick[0].setSrc(clone({ isNewMediaPlayerInstance: false }, page)); // (one load, as 7TV)
-      return { ok: true, how: own.length ? "setSrc" : "setSrc, the page's only player" };
+      const found = loaderOf(video, page);
+      if (!found.loader) return { ok: false, why: found.why };
+      found.loader.setSrc(clone({ isNewMediaPlayerInstance: false }, page)); // (one load, as 7TV)
+      return { ok: true, how: found.only ? "setSrc, the page's only player" : "setSrc" };
     } catch (error) {
-      return { ok: false, why: `${error && error.name ? error.name : "Error"}: ${error && error.message ? error.message : error}` };
+      return failure(error);
     }
   }
 
-  return { restart, findAll, reactRoot, videoOf };
+  // Twitch's player paused and played again at once, in the same session (no new stream asked, so no new ad): its
+  // sound output starts anew with the picture (vaft's ReloadPlayerAfterAd = false).
+  function pausePlay(video, page) {
+    try {
+      const found = loaderOf(video, page);
+      if (!found.loader) return { ok: false, why: found.why };
+      const player = found.loader.props.mediaPlayerInstance;
+      if (typeof player.pause !== "function" || typeof player.play !== "function") {
+        return { ok: false, why: "Twitch's player has no pause and play that Mor knows (it may have changed)" };
+      }
+      // (paused by the viewer: left paused, as vaft does; their own play puts the sound in step)
+      if ((typeof player.isPaused === "function" && player.isPaused()) || video.paused) {
+        return { ok: true, how: "skipped, paused by the viewer" };
+      }
+      player.pause();
+      player.play();
+      return { ok: true, how: found.only ? "pause/play, the page's only player" : "pause/play" };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  // Twitch's player told to play, as its own play button does (a stream it left paused when it loaded), so its
+  // controls show the same. -> {ok: true, how} or {ok: false, why} (then the video itself may be played)
+  function play(video, page) {
+    try {
+      const found = loaderOf(video, page);
+      if (!found.loader) return { ok: false, why: found.why };
+      const player = found.loader.props.mediaPlayerInstance;
+      if (typeof player.play !== "function") {
+        return { ok: false, why: "Twitch's player has no play that Mor knows (it may have changed)" };
+      }
+      player.play();
+      return { ok: true, how: found.only ? "Twitch's player, the page's only one" : "Twitch's player" };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  return { restart, pausePlay, play, findAll, reactRoot, videoOf };
 })();
 
 if (typeof module !== "undefined") module.exports = MorPlayerRestart;

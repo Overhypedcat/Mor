@@ -1,9 +1,8 @@
 // The ad blocker's banner: a few words at the top left of the player ("Waiting for ad-free feed") while the picture
 // waits for an ad-free copy; and its cover: black over the whole player, with the time left in the middle, while
 // an ad no copy could replace plays. Both lie over the player without taking clicks; while the cover is on, the
-// page script keeps every click on the player but Twitch's control bar and its menus from reaching the page
-// (passes: Twitch's own click layer would otherwise pause the stream or open the ad's link). Its size follows the
-// player's.
+// page script keeps every click, scroll and player hotkey on the player from reaching the page (user, 2026-12-09:
+// "its a cover", nothing under it works: not the ad's link, not Twitch's controls). Its size follows the player's.
 "use strict";
 
 const AdBanner = (() => {
@@ -40,17 +39,26 @@ const AdBanner = (() => {
     }
   `;
 
-  // The clicks kept from the page while the cover is on, and where on the player they still go: Twitch's control
-  // bar (pause, sound, settings, theatre, fullscreen) and the menus it opens. Twitch's own click layer over the
-  // picture, the ad's link and everything else on the player get none.
+  // What is kept from the page on the covered player while the cover is on: every click and scroll on it (the ad's
+  // link, Twitch's click layer, its control bar and menus alike) ...
   const COVER_STOPS = ["click", "dblclick", "auxclick", "mousedown", "mouseup", "pointerdown", "pointerup",
-    "touchstart", "touchend", "contextmenu"];
-  const COVER_PASSES = '[data-a-target="player-controls"], [data-a-target^="player-settings"], [role="menu"], '
-    + '[role="dialog"]';
+    "touchstart", "touchend", "contextmenu", "wheel"];
+  // ...and the keys that work the player (Twitch's hotkeys: space, k, m, f, arrows...): those pressed on the player
+  // or on the page itself (nothing focused), never typed into a field (the chat), nor in a menu or dialog of the
+  // page (Escape, arrows there go on working).
+  const COVER_KEYS = ["keydown", "keypress", "keyup"];
 
-  // Whether a click on this element of the covered player still reaches it.
-  function passes(target) {
-    return !!(target && typeof target.closest === "function" && target.closest(COVER_PASSES));
+  // Whether a key pressed on this element is typing (a field, the chat), not a player hotkey.
+  function typing(target) {
+    return !!(target && (target.isContentEditable
+      || (typeof target.closest === "function" && target.closest("input, textarea, select"))));
+  }
+
+  // Whether a key pressed on target (the event's first target, inside shadow roots too) works the covered player:
+  // pressed on the player, or on the page with nothing focused, and not typed into a field.
+  function hotkey(target, player, page) {
+    if (!target || typing(target)) return false;
+    return target === page.body || target === page.documentElement || !!(player && player.contains(target));
   }
 
   // What the banner says now: the words the background sent, until their end (no playlist with an ad since).
@@ -169,7 +177,7 @@ const AdBanner = (() => {
     }
   }
 
-  return { Banner, textAt, coverLeft, coverText, coverWhy, passes, COVER_STOPS, COVER_PASSES };
+  return { Banner, textAt, coverLeft, coverText, coverWhy, typing, hotkey, COVER_STOPS, COVER_KEYS };
 })();
 
 if (typeof module !== "undefined") module.exports = AdBanner;

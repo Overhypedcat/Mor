@@ -10,6 +10,8 @@ function page(players, { rootKey = "__reactContainer$abc" } = {}) {
   const components = players.map(([name, video, shape = "core"]) => {
     const sink = { mediaSinkManager: { video } };
     const mediaPlayerInstance = shape === "core" ? { core: sink } : { playerInstance: { core: sink } };
+    mediaPlayerInstance.pause = () => calls.push([name, "pause"]);
+    mediaPlayerInstance.play = () => calls.push([name, "play"]);
     return { stateNode: { props: { mediaPlayerInstance }, setSrc: (options) => calls.push([name, options]) } };
   });
   // a few levels of plain components, the players among them as siblings
@@ -88,4 +90,45 @@ test("a page with React's older root is read too", () => {
   root._reactRootContainer = { _internalRoot: { current: root.__reactContainer$abc } };
   delete root.__reactContainer$abc;
   same(MorPlayerRestart.restart(watched, p.window), { ok: true, how: "setSrc" });
+});
+
+test("pause/play: the player of the video being watched is paused and played at once, not loaded again", () => {
+  const watched = { id: "main" };
+  const p = page([["corner", { id: "mini" }], ["main", watched]]);
+  same(MorPlayerRestart.pausePlay(watched, p.window), { ok: true, how: "pause/play" });
+  same(p.calls, [["main", "pause"], ["main", "play"]]);
+});
+
+test("pause/play says what it can't do: no stream, a player without pause and play, one that throws", () => {
+  assert.match(MorPlayerRestart.pausePlay(null, page([]).window).why, /no stream is playing/);
+  const watched = { id: "main" };
+  const p = page([["main", watched]]);
+  const player = p.window.document.querySelector("#root")["__reactContainer$abc"].child.sibling.stateNode.props.mediaPlayerInstance;
+  delete player.pause;
+  assert.match(MorPlayerRestart.pausePlay(watched, p.window).why, /no pause and play/);
+  player.pause = () => { throw new TypeError("gone"); };
+  same(MorPlayerRestart.pausePlay(watched, p.window), { ok: false, why: "TypeError: gone" });
+});
+
+test("pause/play leaves a stream the viewer paused alone (their own play puts the sound in step)", () => {
+  const watched = { id: "main", paused: true };
+  const p = page([["main", watched]]);
+  same(MorPlayerRestart.pausePlay(watched, p.window), { ok: true, how: "skipped, paused by the viewer" });
+  same(p.calls, []);
+  const player = p.window.document.querySelector("#root")["__reactContainer$abc"].child.sibling.stateNode.props.mediaPlayerInstance;
+  watched.paused = false;
+  player.isPaused = () => true;
+  same(MorPlayerRestart.pausePlay(watched, p.window).how, "skipped, paused by the viewer");
+  same(p.calls, []);
+});
+
+test("play: Twitch's player of the video being watched is told to play, as its own button does", () => {
+  const watched = { id: "main" };
+  const p = page([["corner", { id: "mini" }], ["main", watched]]);
+  same(MorPlayerRestart.play(watched, p.window), { ok: true, how: "Twitch's player" });
+  same(p.calls, [["main", "play"]]);
+  assert.match(MorPlayerRestart.play(null, p.window).why, /no stream is playing/);
+  const player = p.window.document.querySelector("#root")["__reactContainer$abc"].child.sibling.sibling.stateNode.props.mediaPlayerInstance;
+  player.play = () => { throw new TypeError("gone"); };
+  same(MorPlayerRestart.play(watched, p.window), { ok: false, why: "TypeError: gone" });
 });

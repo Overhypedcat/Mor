@@ -24,21 +24,21 @@ FrankerFaceZ.
   Switching it starts the stream you're watching again, so the player gets its video one way from the start.
 - Pre-rolls and ad breaks never reach the player. While Twitch plays an ad, the same stream keeps playing from an
   ad-free copy, and goes back to the normal one when the break is over. The player isn't reloaded during the break,
-  so the stream doesn't stop or go black. When the break is over, Twitch's player (not the page) starts again once,
-  a moment of loading, so the stream's sound stays in step with its picture after the switch back.
+  so the stream doesn't stop or go black. When the break is over, Twitch's player is paused and played again at
+  once, in the same session (no new stream is asked for, which would come with an ad of its own), so the stream's
+  sound stays in step with its picture after the switch back. A stream you paused yourself stays paused.
 - A small label at the top left of the player says "Blocking ads (720p)" while the ad-free copy plays in the ad's
   place, with the quality it plays in, and Mor's hub says the same. That quality can be lower than the one you chose
   until the break ends.
-- When no copy Twitch gives is free of the ad for a moment, the ad is cut out and the picture waits on its last
-  frame while Mor looks again every few seconds; it plays on as soon as a copy turns up or the break ends. A small
-  label at the top left of the player says "Waiting for ad-free feed" meanwhile, so the still picture isn't taken for a
-  hang. Once a search has come back with no copy, the player is covered black with the time left until the ad is
-  over ("Ad ends in 0:32") and a line saying why the stream waits, and Mor's hub says the same ("No ad-free copy").
-- When there is nothing to wait on either (an ad at the very start of a stream) and no copy is free of it, the
-  player is covered black with the time left in the middle ("Ad ends in 0:32"), and the ad's sound is off; a click
-  on the black goes no further, so the ad can't be clicked through, while Twitch's controls keep working. Both
-  are undone by themselves when the ad is over, and Twitch's player starts again once so its sound is in step;
-  a sound you had muted yourself stays muted.
+- While Mor is still looking for an ad-free copy (a second or two), the ad is held back and the picture waits on its
+  last frame, with "Waiting for ad-free feed" at the top left of the player.
+- When no copy Twitch gives is free of the ad, the ad plays under a black cover with its sound off, with the time
+  left in the middle ("Ad ends in 0:32"), and Mor's hub says why ("No ad-free copy"). Mor keeps looking every few
+  seconds and switches to a copy as soon as one turns up. The stream itself never stands still, so Twitch's player
+  doesn't load itself again into a new, longer ad. Such a break isn't counted as blocked in the hub.
+- Under the cover nothing on the player reacts: no click, scroll or player hotkey reaches it, so the ad can't be
+  clicked through. Typing in the chat and the rest of the page keep working. The cover and the muting are undone by
+  themselves when the ad is over; a sound you had muted yourself stays muted.
 - Twitch's banner and display ads on the page are refused. Above the chat, the small player Twitch opens during a
   break (the stream moved there while the ad takes the big player) and the video ads Twitch sometimes plays there are
   hidden, and their sound is off.
@@ -80,6 +80,11 @@ FrankerFaceZ.
   Firefox, uses your normal connection.
 - When the VPN offers nothing more than your normal connection, the stream plays normally and nothing goes through
   the VPN.
+
+### Streams start by themselves
+
+- When Twitch's player loads a channel's stream and leaves it paused, Mor presses play for it as soon as the stream
+  can play, in the first seconds after it loads. A stream you pause yourself stays paused.
 
 ### The hub
 
@@ -133,16 +138,14 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    first copy in that order whose playlist has no ad.
 4. The player gets that playlist's pieces in place of the ad's, numbered on from the ones it already has, so it
    plays on without a restart. Pieces of a moment it has already played are left out.
-5. If every copy has the ad for a moment, or Twitch refuses them, the ad's pieces are cut out and the player waits
-   on what it has while the extension asks again every few seconds; once a search finds nothing, the page covers
-   the still player with the time left until the ad's end, counted by the clock. Only when the player has nothing to
-   wait on (an
-   ad at the very start of a stream) do the ad's pieces go to it as Twitch sent them; the page then covers the
-   player and turns its sound off until the ad's end, which Twitch's playlist gives (each ad's start and length),
-   counted from how far the picture plays behind the newest video it has.
+5. While a search is still running, the ad's pieces are held back and the player waits on what it has. If every
+   copy has the ad, or Twitch refuses them, the ad's pieces go to the player as Twitch sent them, and the page covers
+   the player and turns its sound off until the ad's end, which Twitch's playlist gives (each ad's start and length),
+   counted from how far the picture plays behind the newest video it has. Searches go on every few seconds; a copy
+   found later takes over from the ad.
 6. Two playlists in a row without ad pieces end the break: the player gets Twitch's own playlist again, shifted to
-   the numbers it has reached. When an ad-free copy or the ad itself played, Twitch's player (not the page) is started again once, so
-   its sound is in step with its picture.
+   the numbers it has reached. When an ad-free copy or the ad itself played, the page pauses Twitch's player and
+   plays it again at once (unless you paused it), so its sound is in step with its picture without a new session.
 
 ### The music filter
 

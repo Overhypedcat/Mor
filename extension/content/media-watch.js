@@ -208,7 +208,8 @@ const MorMediaWatch = (() => {
   }, SUMMARY_MS);
 
   // the video's waits, stalls and changes of size (a quality switch), as they happen
-  for (const type of ["waiting", "stalled", "playing", "seeking", "seeked", "resize", "error", "emptied", "loadstart"]) {
+  for (const type of ["waiting", "stalled", "play", "pause", "playing", "seeking", "seeked", "resize", "error", "emptied",
+    "loadstart"]) {
     document.addEventListener(type, (event) => {
       if (!(event.target instanceof HTMLVideoElement)) return;
       const video = event.target;
