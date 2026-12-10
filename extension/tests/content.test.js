@@ -166,7 +166,7 @@ function load() {
       getAttribute: () => (id === "preview" ? "frontpage" : "site"), getBoundingClientRect: () => ({ top: 10 }) };
     return { id, paused: false, readyState: 4, muted: false, currentTime: 100, plays: 0,
       play() { this.plays += 1; return Promise.resolve(); },
-      buffered: { length: 1, end: () => 103 }, // (the picture 3 s behind the newest video it has)
+      buffered: { length: 1, start: () => 70, end: () => 103 }, // (the picture 3 s behind the newest video it has)
       getBoundingClientRect: () => ({ width: size, height: size / 2 }), closest: () => within };
   };
   return {
@@ -712,6 +712,100 @@ test("a covered ad's count that turns out over a second longer is taken at once"
   await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
   await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 25500, at: Date.now() } });
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:29");
+});
+
+test("a covered ad's count stands while Twitch's player stands still on it, and goes on evenly once it plays", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  const end = 5_000_000;
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now(), endsAt: end } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
+  // the player stalls on the ad: its picture stands, the playlist moves on 2 s a poll, for 20 s
+  stream.readyState = 2;
+  for (let left = 22000; left >= 4000; left -= 2000) {
+    await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: left, at: Date.now(), endsAt: end } });
+    assert.strictEqual(t.banners[0].time, "Ad ends in 0:27", `told ${left} ms with the picture standing still`);
+  }
+  // it plays again: second by second
+  stream.readyState = 4;
+  for (let second = 1; second <= 3; second++) {
+    stream.currentTime = 100 + second;
+    t.intervals[2]();
+    assert.strictEqual(t.banners[0].time, `Ad ends in 0:${27 - second}`);
+  }
+});
+
+test("a covered ad's picture buffered on a clock of its own doesn't lengthen the count", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  const ranges = [[70, 103], [4114, 4477]]; // (Twitch's player buffered the ad's picture far past the stream's time)
+  stream.buffered = { length: 2, start: (i) => ranges[i][0], end: (i) => ranges[i][1] };
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now(), endsAt: 5_000_000 } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 23000, at: Date.now(), endsAt: 5_000_000 } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
+});
+
+test("a covered ad's player started again after standing still on it takes the next count told, shorter too", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  const end = 5_000_000;
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now(), endsAt: end } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 6000, at: Date.now(), endsAt: end } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27", "standing still: the count stands");
+  stream.currentTime = 1; // Twitch's player reloaded itself, at the live edge
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27", "counted on from what was left");
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 4000, at: Date.now(), endsAt: end } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:04", "the next count told is taken: 4 s past the newest, nothing buffered yet");
+});
+
+test("a covered ad's picture jumping onto a timeline of its own neither ends the cover nor stretches it", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now(), endsAt: 5_000_000 } });
+  stream.currentTime = 4114; // (the ad's own picture times, thousands of seconds past the stream's)
+  stream.buffered = { length: 1, start: () => 4114, end: () => 4477 };
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27", "covered on, counted from what was left");
+  assert.strictEqual(stream.muted, true);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 20000, at: Date.now(), endsAt: 5_000_000 } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:40", "the next count told, its buffer ahead capped at 20 s");
+});
+
+test("a covered ad's picture outside every buffered stretch adds nothing ahead of it", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  stream.buffered = { length: 1, start: () => 120, end: () => 150 };
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now(), endsAt: 5_000_000 } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:24");
+});
+
+test("a covered ad whose end came sooner while the picture stands still on it moves its count by as much", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now(), endsAt: 5_000_000 } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 10000, at: Date.now(), endsAt: 5_000_000 } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27", "standing still: the count stands");
+  // a copy found: the end cut back 18 s, past the newest segment already (12 s ago)
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: -12000, at: Date.now(), endsAt: 4_982_000 } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:09", "18 s off the running count, the ad still covered");
+  assert.strictEqual(stream.muted, true);
+});
+
+test("a covered ad whose end came sooner is counted to the new end", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now(), endsAt: 5_000_000 } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 8000, at: Date.now(), endsAt: 4_984_000 } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:11");
 });
 
 test("the Ear condom on its own: the stream's sound goes through its limiter, and straight through again when off", async () => {

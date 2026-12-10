@@ -497,14 +497,15 @@ const MorAdblock = (() => {
     }
 
     // The cover for an ad that plays: {endsInMs (how much ad is left past the newest segment; null when its end
-    // can't be told), at (when that was so)}, or null.
+    // can't be told), endsAt (the ad's end on the stream's own clock: a sooner one is news to the page), at (when
+    // that was so)}, or null.
     // While the stream stands still on an ad cut out with no copy found: the same, with held true.
     coverStatus() {
       const cover = this.cover || this.hold;
       if (!cover) return null;
       const { channel, end, newest, at } = cover;
       return { channel, endsInMs: end === H.UNKNOWN_TIME || newest === H.UNKNOWN_TIME ? null : end - newest, at,
-        held: !this.cover };
+        endsAt: end === H.UNKNOWN_TIME ? null : end, held: !this.cover };
     }
 
     // Each poll the stream on screen stands still on its ad (held: the ad cut out, no copy): once a search came
