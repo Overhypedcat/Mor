@@ -34,6 +34,24 @@ const MorAutoplay = (() => {
       if (load && now - this.lastInput < INPUT_MS) load.viewer = true;
     }
 
+    // The video plays again (the viewer's pause, if it was one, is over; a later pause is weighed afresh).
+    played(video) {
+      const load = this.loads.get(video);
+      if (load) load.viewer = false;
+    }
+
+    // The viewer paused this video another way (a media key, under the ad cover): theirs, as a paused() one.
+    byViewer(video) {
+      const load = this.loads.get(video);
+      if (load) load.viewer = true;
+    }
+
+    // Whether the viewer has this video's stream paused.
+    viewerPaused(video) {
+      const load = video && this.loads.get(video);
+      return Boolean(load && load.viewer && video.paused);
+    }
+
     // What to do now for the stream being watched: "play" (a try is due), "gave-up" (once: still paused after every
     // try), or null. visible: the tab is shown (a tab in the background isn't played; its time starts when shown).
     next(video, now, visible) {

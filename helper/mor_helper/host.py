@@ -19,7 +19,7 @@ from mor_helper.musicfilter import relay, songs, status
 from mor_helper.session import FilterSession
 from mor_helper.youtube import js_runtimes
 
-VERSION = "2.1.6"
+VERSION = "2.2.0"
 log = logging.getLogger("mor")
 ads_log = logging.getLogger("mor.ads")
 LOG_LINES_AT_ONCE = 500

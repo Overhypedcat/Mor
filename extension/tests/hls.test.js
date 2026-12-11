@@ -6,6 +6,7 @@ const MorHls = require("../lib/hls.js");
 const Playlists = require("./playlists.js");
 
 const NATIVE = MorHls.NATIVE;
+const H = MorHls;
 const parse = MorHls.parseMedia;
 
 // a seeded generator, so a failure can be repeated
@@ -129,6 +130,15 @@ test("the test ad looks like a real ad to the blocker", () => {
   assert.strictEqual(parse(text).segments.filter((s) => s.ad).length, 4);
   // Nothing unknown to complain about.
   assert.strictEqual(MorHls.suspiciousMarkers(Playlists.media("n", 100, "llll", false)).length, 0);
+});
+
+test("the test ad is dated at its first segment, with an ad source marker, as Twitch's own", () => {
+  const text = MorHls.fakeAd(Playlists.media("n", 100, "llll", false), 2);
+  const dates = text.split("\n").filter((l) => l.startsWith("#EXT-X-PROGRAM-DATE-TIME:")).map((l) => l.slice(25));
+  const start = /ID="stitched-ad-test",CLASS="twitch-stitched-ad",START-DATE="([^"]+)"/.exec(text)[1];
+  assert.strictEqual(Date.parse(start), Date.parse(dates[2]), "the third segment, the first made an ad");
+  assert.match(text, new RegExp(`CLASS="twitch-stream-source",START-DATE="${start}",END-ON-NEXT=YES,X-TV-TWITCH-STREAM-SOURCE="Amazon\\|test-ad"`));
+  assert.match(text, /X-TV-TWITCH-AD-POD-POSITION="0"/);
 });
 
 test("a playlist without live segments gets no test ad", () => {
@@ -605,4 +615,38 @@ test("a lagging backup's clock is forgotten when its break ends", () => {
   process(Playlists.media("n", 128, "llaa", true), NATIVE);
   const out = process(Playlists.media("b", 120, "llll", false), "backup");
   assert.ok(!out.includes(Playlists.segment("b", 121)));
+});
+
+test("an ad handed on mid-stitch keeps its markers, carried to the next segment served when theirs is left out", () => {
+  const stitcher = new H.Stitcher();
+  stitcher.passThrough(H.parseMedia(Playlists.media("n", 100, "llll", false)), Playlists.media("n", 100, "llll", false));
+  const copy = Playlists.media("c", 102, "llll", false);
+  stitcher.process(H.parseMedia(copy), copy, "copy:x");
+  // Twitch's playlist with the ad's marker on a segment the player has had from the copy already (left out)
+  const text = Playlists.media("n", 104, "llla", true);
+  const out = stitcher.process(H.parseMedia(text), text, H.NATIVE, true);
+  assert.ok(out.includes("/ads/n107.ts"), "the ad goes on");
+  assert.ok(out.includes('CLASS="twitch-stitched-ad"'), "its marker with it");
+  assert.ok(out.indexOf('CLASS="twitch-stitched-ad"') < out.indexOf("/ads/n107.ts"));
+});
+
+test("a tag given for the first new segment waits for one when the playlist brings none, then stays with it", () => {
+  const stitcher = new H.Stitcher();
+  const text = Playlists.media("n", 100, "llll", false);
+  stitcher.passThrough(H.parseMedia(text), text);
+  const tag = '#EXT-X-DATERANGE:ID="x",CLASS="twitch-stream-source",START-DATE="2026-10-28T12:00:00.000Z",X-TV-TWITCH-STREAM-SOURCE="live"';
+  const behind = Playlists.media("c", 100, "llll", false); // (nothing newer than what was served)
+  assert.ok(!stitcher.process(H.parseMedia(behind), behind, "copy:x", false, tag).includes(tag));
+  const next = Playlists.media("c", 101, "llll", false);
+  const out = stitcher.process(H.parseMedia(next), next, "copy:x");
+  assert.ok(out.indexOf(tag) >= 0 && out.indexOf(tag) < out.indexOf("/c/104.ts"));
+  const later = Playlists.media("c", 102, "llll", false);
+  assert.ok(stitcher.process(H.parseMedia(later), later, "copy:x").includes(tag), "kept while its segment is served");
+});
+
+test("tags waiting for a new segment can be taken back", () => {
+  const stitcher = new H.Stitcher();
+  stitcher.pendingTags.push("#A", '#EXT-X-DATERANGE:ID="b",CLASS="twitch-stream-source",X-TV-TWITCH-STREAM-SOURCE="live"');
+  assert.strictEqual(stitcher.dropPending((tag) => tag.includes("twitch-stream-source")), 1);
+  assert.deepStrictEqual(stitcher.pendingTags, ["#A"]);
 });

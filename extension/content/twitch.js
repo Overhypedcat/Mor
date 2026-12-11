@@ -6,6 +6,8 @@
 "use strict";
 
 (() => {
+  const AD_MARK = "data-mor-ad";
+  const STALLED_MS = 2000; // a covered ad whose picture hasn't moved this long: Twitch's player stands still on it // (content/ad-state.js: Twitch's player plays an ad on this video)
   const CHUNK = 512 * 1024; // bytes per piece of a song's copy (helper/mor_helper/session.py)
   const port = browser.runtime.connect({ name: "mor-tab" });
   const hevc = typeof MediaSource !== "undefined"
@@ -46,54 +48,27 @@
     else startAgain();
   });
 
-  let ads = null; // the ad blocker's banner, as the background last said: {banner, until}
+  let ads = null; // the ad blocker's banner and switch, as the background last said: {on, banner, until}
   let banner = null; // made when there's first something to show
   let silenced = null; // the video whose sound Mor turned off for a covered ad: {video, byMor (it was on before)}
-  // the covered ad as last told: {told (the message's), cover (the one counted to), video, endAt (the clock's moment
-  // its count runs out, null when its end isn't given), byClock (a held stream: told.held), lead (how far its
-  // picture was behind its newest video, the most measured), waited (how long the viewer kept it paused), looked
-  // (the clock at the last look), shown (its cover on at the last look)}. The count goes
-  // by the clock: Twitch's player can stand still on an ad for most of it.
+  // The ad on screen, covered: Twitch's own player says it plays one (content/ad-state.js marks that player's own
+  // video). {video, since (the break's start, as marked), value (the seconds shown, only ever going down)}
   let covering = null;
-  let labelWatch = null; // watching a covered player's container for Twitch's ad label: {container, observer}
-  // A line in the ad blocker's log about the cover (once per change)
-  let coverNoted = "";
+  let coverNoted = ""; // the log's last line about the cover (one per change)
   function noteCover(text) {
     if (text === coverNoted) return;
     coverNoted = text;
     if (text) browser.runtime.sendMessage({ type: "media-note", text }).catch(() => {});
   }
-  // the player types (data-a-player-type) Twitch's ad label was seen on, on this page: from then on, on those, it
-  // alone says an ad is on screen
-  const twitchAdSeen = new Set();
-  const playerType = (v) => { const p = v && v.closest("[data-a-player-type]"); return (p && p.getAttribute("data-a-player-type")) || ""; };
-  // Twitch's player playing an ad in this player container: {left: the break's seconds left as it counts them, or
-  // null when its label shows no count}, or null
-  function twitchAd(container) {
-    const count = container.querySelector('[data-a-target="video-ad-countdown"]');
-    const label = container.querySelector('[data-a-target="video-ad-label"]');
-    const left = count ? AdBanner.twitchLeft(count.textContent) : null;
-    if (left != null) return { left };
-    return label && String(label.textContent || "").trim() ? { left: null } : null;
+  // Twitch's own count on its ad label in this player container: the break's seconds left, or null when none shows
+  function twitchCount(container) {
+    const count = container && container.querySelector('[data-a-target="video-ad-countdown"]');
+    return count ? AdBanner.twitchLeft(count.textContent) : null;
   }
   let breakEnd = null; // storage debugBreakEnd, for trying out (see "restart-player")
   let pausePlayAfterCover = null; // the channel whose break ended while its ad was still covered
   let coverPausedByViewer = false; // the player paused while covered (a media key): not played again under it
   let shielded = null; // the covered player's container: nothing on it reaches the page (AdBanner.COVER_STOPS)
-  const COVER_MARGIN_MS = 2000; // the cover stays this long past the end it counts to (the newest segment isn't
-  // buffered yet when the time is counted)
-  const COVER_STALE_MS = 15000; // a cover with no end given, not told again for this long, is dropped
-  // a new count up to COVER_LONGER_MS later or COVER_EVEN_MS sooner than the running one leaves it running
-  const COVER_EVEN_MS = 3000;
-  const COVER_LONGER_MS = 1000;
-  // a player still standing still on the ad when its time is up stays covered at most this long past its count
-  const COVER_LATE_MS = 60000;
-  // Twitch's ad count missing from its player this long or less is still the one shown
-  const TWITCH_GAP_MS = 3000;
-  // Twitch's count at 0:00 ends the cover unless Mor's own count has more than this left
-  const TWITCH_END_SLACK_MS = 5000;
-  const BUFFER_GAP_S = 0.1; // the picture this close before a buffered stretch plays on into it
-  const LEAD_MAX_MS = 20000; // Twitch's live player keeps a few seconds ahead of its picture, a struggling one 14 s
 
   function tell(message) {
     try { port.postMessage(message); } catch (error) { /* the background is reloading: it asks again */ }
@@ -427,11 +402,6 @@
       const done = breakEnd === "none" ? { ok: true, how: "nothing (debugBreakEnd)" }
         : restarting ? MorPlayerRestart.restart(own, page, typeof cloneInto === "function" ? cloneInto : undefined)
           : MorPlayerRestart.pausePlay(own, page);
-      // (started again, live past the ad: its cover goes now; otherwise its count runs on to the ad's end)
-      if (done.ok && restarting) {
-        covering = null;
-        showBanner();
-      }
       tell({ type: "player-restart", ok: done.ok, why: done.why || null, how: done.how || null });
     }
   });
@@ -445,6 +415,11 @@
     }
     return {
       url: location.href, channel, filterWanted: wanted, sid, audioProblem, filterState, ads,
+      // (the ad on screen as Twitch's player marks it, and the cover over it)
+      adVideos: [...document.querySelectorAll(`video[${AD_MARK}]`)].map((v) => ({ mark: v.getAttribute(AD_MARK),
+        area: Math.round(v.getBoundingClientRect().width * v.getBoundingClientRect().height),
+        type: (v.closest("[data-a-player-type]") || { getAttribute: () => null }).getAttribute("data-a-player-type") })),
+      cover: covering ? { since: covering.since, value: covering.value, shown: Boolean(shielded) } : null,
       guard: { ...guard, running: Boolean(guardNode), watchers: watchers.size },
       sound: { context: context ? context.state : null, rate: context ? context.sampleRate : null, ran, couldnt,
         inFrame: Boolean(frame), frameLost, filterNode: Boolean(node),
@@ -548,6 +523,7 @@
       if (!shielded || !(target instanceof HTMLVideoElement)
         || (target.closest(".video-player__container") || target.parentElement) !== shielded) return;
       coverPausedByViewer = kind === "pause" && target.paused && target.readyState >= 3;
+      if (coverPausedByViewer) starter.byViewer(target); // (nor played by the autoplay after the ad)
     }, true);
   }
   for (const kind of ["pause", "play", "playing", "waiting", "emptied"]) {
@@ -571,6 +547,9 @@
   }, true);
   document.addEventListener("pause", (event) => {
     if (event.target instanceof HTMLVideoElement) starter.paused(event.target, Date.now());
+  }, true);
+  document.addEventListener("playing", (event) => {
+    if (event.target instanceof HTMLVideoElement) starter.played(event.target);
   }, true);
   document.addEventListener("pointerdown", (event) => {
     const target = event.target;
@@ -652,111 +631,66 @@
     });
   }
 
-  // and its cover over an ad that no copy could replace: black, the time left in the middle, the ad's sound off
+  // The video Twitch's player says plays an ad (marked by content/ad-state.js), the largest if there are several
+  // (a hidden one, such as its small player above the chat, is never covered), or null.
+  function adVideo() {
+    let best = null;
+    let bestArea = 0;
+    for (const v of document.querySelectorAll(`video[${AD_MARK}]`)) {
+      const r = v.getBoundingClientRect();
+      if (r.width * r.height > bestArea) {
+        best = v;
+        bestArea = r.width * r.height;
+      }
+    }
+    return best;
+  }
+
+  function adMark(v) {
+    try {
+      const mark = JSON.parse(v.getAttribute(AD_MARK));
+      return mark && typeof mark === "object" ? mark : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // and its cover over an ad Twitch's player plays: black, the time left in the middle, the ad's sound off. On only
+  // while Twitch's player itself says it plays an ad, on that player's own video; its count is Twitch's (its label's,
+  // or the same count made from what the player has played), and only ever goes down: standing still while the player
+  // stands still on the ad, which Twitch doesn't count as watched.
   function showBanner() {
     const now = Date.now();
     const text = AdBanner.textAt(ads, now);
-    const told = ads ? ads.cover : null;
-    if (!text && !told && !covering && !banner && !silenced) return;
+    const adV = ads && ads.on ? adVideo() : null;
+    const mark = adV ? adMark(adV) : null;
+    if (!text && !mark && !covering && !banner && !silenced) return;
     if (!banner) banner = new AdBanner.Banner();
-    const v = text || told || covering ? watchedVideo() : null;
+    const v = mark ? adV : text ? watchedVideo() : null;
     const container = v && (v.closest(".video-player__container") || v.parentElement);
-    // (the count goes by the clock: the ad's end on screen is a moment, the playlist's end of the ad plus the video
-    // the player has ahead of its picture; each time it's told, a new moment more than a second later or a few
-    // seconds sooner is news, anything closer is the playlist's own unevenness. Told off, the count it has runs
-    // out by itself; a cover with no end given goes at once)
-    if (told && v && (!covering || covering.told !== told || covering.video !== v)) {
-      const byClock = Boolean(told.held);
-      // (the same ad's count: also after its cover went, while what's told is past its end: the background tells it
-      // a while longer; only an ad ahead again is a new one)
-      const same = covering && covering.video === v && covering.byClock === byClock
-        && covering.cover.channel === told.channel
-        && (covering.shown !== false || told.endsInMs == null || told.endsInMs <= 0);
-      // (how far the picture is behind its newest video: measured while the player plays, the most seen for the
-      // ad, as its buffer rises and falls a segment with each one fetched; while it stands still on the ad its
-      // buffer says nothing about where its picture is)
-      const standing = v.paused || v.readyState < 3;
-      const lead = byClock ? 0 : !same ? leadMs(v) : standing ? covering.lead : Math.max(covering.lead, leadMs(v));
-      // (from when the background measured it: it tells the same again when other news of the tab comes; and later
-      // by as long as the viewer kept it paused)
-      const waited = same ? covering.waited : 0;
-      const endAt = told.endsInMs == null ? null : told.at + told.endsInMs + lead + waited;
-      const running = same && covering.endAt != null && endAt != null;
-      // (past its end after the cover went, nothing told brings it back)
-      const keep = running && (covering.shown === false && told.endsInMs <= 0
-        || endAt - covering.endAt < COVER_LONGER_MS && covering.endAt - endAt < COVER_EVEN_MS);
-      covering = keep ? { ...covering, told, lead }
-        : { told, cover: told, video: v, endAt, byClock, lead, waited, twitchSeen: same ? covering.twitchSeen : null };
-    } else if (!told && covering && (covering.endAt == null || covering.byClock)) {
-      covering = null; // (a held stream told off plays again: its cover goes at once)
-    }
     let time = null;
-    // (only on the channel it's for: not on a video, a clip or another channel Twitch's page moved on to)
-    if (covering && v && covering.video === v && covering.cover.channel === channel) {
-      // (paused by the viewer, the ad waits with them: its count stands, while it stays paused or the ad is told)
-      if (coverPausedByViewer && (told || v.paused) && covering.endAt != null && covering.looked != null) {
-        covering.waited += now - covering.looked;
-        covering.endAt += now - covering.looked;
+    if (mark) {
+      const label = twitchCount(container);
+      // (Twitch's label at 0:00 before its count began isn't the end: the end is its player's word, the mark going)
+      let value = label != null && label > 0 ? label : typeof mark.left === "number" ? mark.left : null;
+      const same = covering && covering.video === v && covering.since === mark.since;
+      if (same && covering.value != null) value = value == null ? covering.value : Math.min(covering.value, value);
+      if (!same) {
+        noteCover(`Ad on Twitch's player (${mark.roll || "ad"}${mark.of ? `, ${mark.of} ads` : ""}): covered`);
       }
-      covering.looked = now;
-      const left = covering.endAt == null ? null : covering.endAt - now;
-      // (a held stream is covered as long as it's told held, past its count too: it plays again only then; a
-      // playing ad's time up while Twitch's player still stands still on it, as long as it's told: it shows the
-      // stream again when it plays, from near the live edge, as seen after such stalls)
-      const late = !covering.byClock && Boolean(told) && left != null && now - covering.endAt < COVER_LATE_MS
-        && (v.paused || v.readyState < 3) && !coverPausedByViewer;
-      const on = left == null ? now - covering.cover.at < COVER_STALE_MS
-        : left > -COVER_MARGIN_MS || (covering.byClock && Boolean(told)) || late;
-      // (Twitch's own ad label under the cover: its player playing an ad, with Twitch's count of the break, its
-      // length less what its video has played; its label gone a moment, between its ads or as its player redraws,
-      // still counts, its last count counted down by the clock)
-      const found = !covering.byClock && container ? twitchAd(container) : null;
-      // (at 0:00 its break is over, unless Mor's own count has a good while left: then it's one ad's end, the
-      // break's next to come)
-      // (a count seen going down before: its 0:00 is the break's end)
-      const counted = covering.twitchSeen && covering.twitchSeen.left > 0;
-      const shown = found && found.left === 0 && (counted || !(left != null && left > TWITCH_END_SLACK_MS)) ? null : found;
-      if (shown) {
-        twitchAdSeen.add(playerType(v));
-        covering.twitchSeen = { left: shown.left, at: now };
-      }
-      const heldLeft = covering.twitchSeen && covering.twitchSeen.left != null
-        ? covering.twitchSeen.left - (now - covering.twitchSeen.at) / 1000 : null;
-      const playing = Boolean(shown) || Boolean(covering.twitchSeen) && now - covering.twitchSeen.at < TWITCH_GAP_MS
-        && (heldLeft == null || heldLeft > 0);
-      const twitch = shown ? shown.left : playing ? heldLeft : null; // (0: none, Mor's own count shows)
-      if (covering.byClock) {
-        if (on) time = AdBanner.coverText(left, true);
-      } else if (twitchAdSeen.has(playerType(v))) {
-        // (Twitch's label seen on this page: covered only while its player plays an ad; an ad in the playlist its
-        // player skips or hasn't reached isn't covered)
-        // (a minute past Mor's own count at most, the ad told or not: a player standing still on the ad keeps its
-        // label up after the playlist has moved on; a label left standing over the stream goes then)
-        const bounded = covering.endAt != null ? now - covering.endAt < COVER_LATE_MS : Boolean(told);
-        if (playing && bounded) time = AdBanner.coverText(twitch != null && twitch > 0 ? twitch * 1000 : left != null && left > 0 ? left : null);
-      } else if (on) {
-        // (its label not seen yet on this page: covered by the playlist's word, as before)
-        time = AdBanner.coverText(left, late && left <= -COVER_MARGIN_MS);
-      }
+      // (standing still: paused by the viewer, or Twitch's player loading or stuck on the ad; said, as the count
+      // stands with it)
+      const at = v.currentTime;
+      const movedAt = !same || covering.at !== at || v.paused ? now : covering.movedAt;
+      covering = { video: v, since: mark.since, value, at, movedAt };
+      const state = v.paused && v.readyState >= 3 && !mark.reloading ? "paused"
+        : mark.reloading || v.paused || now - movedAt >= STALLED_MS ? "stalled" : "playing";
+      time = AdBanner.coverText(value != null ? value * 1000 : null, state);
+    } else if (covering) {
+      noteCover(ads && ads.on ? "Ad over on Twitch's player: cover off" : "Ad blocker off: cover off");
+      covering = null;
     }
-    if (time == null && covering && (!told || covering.video !== v)) covering = null;
-    if (covering) covering.shown = time != null;
-    // (an ad told but not shown: Twitch's label is watched for, so the cover comes the moment its player plays it)
-    const watchFor = covering && told && time == null && twitchAdSeen.has(playerType(v)) && container ? container : null;
-    if ((labelWatch && labelWatch.container) !== watchFor) {
-      if (labelWatch) labelWatch.observer.disconnect();
-      labelWatch = null;
-      if (watchFor) {
-        const observer = new MutationObserver(() => { if (twitchAd(watchFor)) showBanner(); });
-        observer.observe(watchFor, { childList: true, subtree: true, characterData: true });
-        labelWatch = { container: watchFor, observer };
-      }
-    }
-    if (covering && told && !covering.byClock) {
-      noteCover(time != null ? "Ad on Twitch's player: covered"
-          : twitchAdSeen.has(playerType(v)) ? "Ad in the playlist, Twitch's player not playing it: not covered" : "");
-    } else noteCover("");
-    banner.cover(container, time, time != null ? AdBanner.coverWhy(covering.byClock) : "");
+    banner.cover(container, time, time != null ? AdBanner.coverWhy() : "");
     shielded = time != null ? container : null;
     if ((time != null) !== covered) {
       covered = time != null;
@@ -764,10 +698,8 @@
     }
     silence(time != null ? v : null);
     // (nothing on the covered player takes a click, its play button neither: a paused one under the cover, its sound
-    // off, is played, or the ad would wait under it past its count)
-    // (Twitch's player told first, so its own state and controls agree; a pause made under the cover, by a media
-    // key, stays: the count stands with it)
-    if (time != null && !covering.byClock && v.paused && v.readyState >= 3 && !coverPausedByViewer) {
+    // off, is played, or the ad would wait under it; a pause made under the cover, by a media key, stays)
+    if (time != null && v.paused && v.readyState >= 3 && !coverPausedByViewer && !starter.viewerPaused(v)) {
       const done = MorPlayerRestart.play(v.wrappedJSObject || v, window.wrappedJSObject || window);
       if (!done.ok) v.play().catch(() => {});
     }
@@ -776,13 +708,21 @@
       const same = pausePlayAfterCover === channel;
       pausePlayAfterCover = null;
       // (Twitch's page moved on to another channel or page under the cover: that stream is gone, nothing to do)
-      const target = v || watchedVideo();
+      const target = watchedVideo();
       const done = !same ? { ok: true, how: "skipped, the page moved on under the cover" }
         : MorPlayerRestart.pausePlay(target && (target.wrappedJSObject || target), window.wrappedJSObject || window);
       tell({ type: "player-restart", ok: done.ok, why: done.why || null, how: done.how || null });
     }
     banner.show(container, time != null ? null : text, container ? headerReach(container) : 0);
   }
+  // (the cover comes the moment Twitch's player says it plays an ad, and goes the moment it says it's over)
+  new MutationObserver(() => showBanner()).observe(document.documentElement,
+    { attributes: true, attributeFilter: [AD_MARK], subtree: true });
+  // (what content/ad-state.js says goes to the ad blocker's log)
+  document.addEventListener("mor-note", (event) => {
+    const said = String(event.detail);
+    if (said.startsWith("Twitch's player: ")) playerNote(said.slice(0, 300));
+  });
 
   // While the cover is on, a click or scroll on the player goes no further than here (the window, before the page's
   // own handlers): nothing under the cover can be clicked, the ad's link nor Twitch's controls.
@@ -807,26 +747,11 @@
     }, true);
   }
 
-  // How far the player's picture is behind the newest video it has (ms): the ad's end reaches the screen this much
-  // later than the playlist. Only the stretch the picture plays on counts: Twitch's player can buffer an ad's
-  // picture on a clock of its own, thousands of seconds past the stream's.
-  function leadMs(video) {
-    const buffered = video.buffered;
-    const at = video.currentTime;
-    if (!buffered) return 0;
-    for (let i = 0; i < buffered.length; i++) {
-      if (buffered.start(i) <= at + BUFFER_GAP_S && at <= buffered.end(i)) {
-        return Math.min(LEAD_MAX_MS, (buffered.end(i) - at) * 1000);
-      }
-    }
-    return 0;
-  }
-
-  // The ad's sound off while it's covered, on again after (only if Mor turned it off: the viewer's own mute stays,
-  // and an unmute during the ad is the viewer's).
+  // The ad's sound off while it's covered, on again after (only if Mor turned it off: the viewer's own mute stays).
+  // Under the cover nothing on the player takes a click or a hotkey, so a sound turned on there is Twitch's player's
+  // own: turned off again.
   function silence(video) {
-    // (turned on by the viewer during the ad: theirs from then on, a mute after it too)
-    if (silenced && silenced.video === video && !video.muted) silenced.byMor = false;
+    if (silenced && silenced.video === video && !video.muted) video.muted = true;
     if (silenced && silenced.video !== video) {
       if (silenced.byMor) silenced.video.muted = false;
       silenced = null;
@@ -836,6 +761,12 @@
       video.muted = true;
     }
   }
+
+  // A page left under the cover (reloaded, closed, switched off) gets its sound back first: Twitch's player may keep
+  // the video's mute as its own setting for the next stream.
+  window.addEventListener("pagehide", () => {
+    if (silenced && silenced.byMor) silenced.video.muted = false;
+  });
 
   // How far down Twitch's own things at the player's top left reach from the player's top: its header (the
   // channel's picture and name, in theatre mode and fullscreen, while the mouse is on the player) and its "Includes

@@ -11,7 +11,7 @@ const MASTER_URL = "https://usher.ttvnw.net/api/v2/channel/hls/SomeChannel.m3u8"
 const NATIVE_1080 = "https://weaver.example/native-1080.m3u8";
 const NATIVE_720 = "https://weaver.example/native-720.m3u8";
 const PREVIEW_VARIANT = "https://video-weaver.example.hls.ttvnw.net/v1/playlist/preview.m3u8";
-const { PLAYER_TYPES, PROBLEMS, BANNER_MS, PROBLEM_KEPT_MS } = MorAdblock;
+const { COPY_TYPES, PROVEN_MS, WARM_READ_MS, PROBLEMS, BANNER_MS, PROBLEM_KEPT_MS } = MorAdblock;
 const media = Playlists.media;
 const segment = Playlists.segment;
 
@@ -123,7 +123,7 @@ function tab() {
     clock: () => c.now,
     timers,
     deviceId: "device",
-    prewarm: false, // (asked for at a break, unless a test is about asking ahead)
+    prewarm: false, // (the copies are asked for by warm(), unless a test is about asking them ahead)
     log: (line) => c.lines.push(line),
     blocked: () => { c.blocked += 1; },
     detailed: () => c.detailed,
@@ -157,7 +157,7 @@ function tab() {
 // The same with a stream open: its list of qualities read, and every player type's ad-free stream to be had.
 async function watching() {
   const c = tab();
-  for (const type of PLAYER_TYPES) {
+  for (const type of COPY_TYPES) {
     c.http.postResponses.set(asked(type), tokenResponse(slug(type)));
     c.http.getResponses.set("sig=sig-" + slug(type) + "&", Playlists.master(
       "https://weaver.example/" + slug(type) + "-1080.m3u8", "https://weaver.example/" + slug(type) + "-720.m3u8"));
@@ -203,8 +203,6 @@ function previewMaster(channel, playerType) {
   return "https://usher.ttvnw.net/api/v2/channel/hls/" + channel + ".m3u8?allow_source=true"
     + "&token=" + encodeURIComponent('{"player_type":"' + playerType + '"}') + "&sig=s";
 }
-
-// which requests it looks at
 
 test("only usher and known playlists are looked at", async () => {
   const c = await watching();
@@ -256,8 +254,6 @@ test("Twitch's ad server is blocked, and nothing else", () => {
   assert.ok(!MorAdblock.isBlockedHost(""));
   assert.ok(!MorAdblock.isBlockedHost(null));
 });
-
-// previews
 
 test("a stream's previews are left alone", async () => {
   const c = await watching();
@@ -311,8 +307,6 @@ test("many previews don't push out the ones still playing", async () => {
   // The oldest ones are the ones dropped.
   assert.ok(c.blocker.shouldInspect("https://video-weaver.example.hls.ttvnw.net/v1/playlist/p0.m3u8"));
 });
-
-// a stream without ads, and markers alone
 
 test("a clean playlist is untouched", async () => {
   const c = await watching();
@@ -407,553 +401,6 @@ test("a stream is watched only while it polls", async () => {
   assert.ok(!c.blocker.isWatching());
 });
 
-// a stitched ad: the ad-free stream of another player type
-
-test("a stitched ad is replaced with the first ad-free stream", async () => {
-  const c = await watching();
-  c.backupHasAds("site", true);
-  c.backupHasAds("popout", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-
-  const out = await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-
-  assert.ok(out.includes(segment("popout", 104)));
-  assert.ok(!out.includes("/ads/"));
-  assert.ok(c.http.requests.includes("GET https://weaver.example/site-1080.m3u8"));
-  // The player's own token is swapped out, its other parameters stay.
-  const usher = c.http.requests.find((request) => request.includes("sig-popout")) || "";
-  assert.ok(usher.includes("/api/v2/channel/hls/SomeChannel.m3u8?allow_source=true&player_backend=mediaplayer&sig=sig-popout&token="));
-  assert.ok(!usher.includes("app-token"));
-});
-
-test("later polls reuse the ad-free stream chosen", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  const tokenRequests = c.http.count("POST");
-
-  c.http.getResponses.set("site-1080.m3u8", media("site", 102, "llll", false));
-  const out = await c.poll(NATIVE_1080, media("n", 103, "laaa", true));
-
-  assert.strictEqual(c.http.count("POST"), tokenRequests);
-  assert.ok(out.includes(segment("site", 105)));
-});
-
-test("the source quality is preferred over the autoplay stream when both are ad-free", async () => {
-  const c = await watching();
-  c.backupHasAds("site", true);
-  c.backupHasAds("popout", true);
-  c.http.getResponses.set("embed-1080.m3u8", media("embed", 101, "llll", false));
-  c.http.getResponses.set("autoplay-1080.m3u8", media("autoplay", 101, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-
-  const out = await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-
-  assert.ok(out.includes(segment("embed", 104)));
-});
-
-test("the ad-free stream matches the quality the player is on", async () => {
-  const c = await watching();
-  c.http.getResponses.set("site-720.m3u8", media("site720", 101, "llll", false));
-  await c.poll(NATIVE_720, media("n", 100, "llll", false));
-
-  const out = await c.poll(NATIVE_720, media("n", 102, "llaa", true));
-
-  assert.ok(out.includes(segment("site720", 104)));
-});
-
-test("an ad-free source quality doesn't wait for slower player types", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  c.http.delays.set('"playerType":"autoplay"', 4000);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-
-  const start = performance.now();
-  const out = await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-
-  assert.ok(out.includes(segment("site", 104)));
-  assert.ok(performance.now() - start < 1500);
-});
-
-test("a slow search doesn't hold the player and is used on the next poll", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  c.http.delays.set("site-1080.m3u8", 2500);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-
-  const start = performance.now();
-  const first = await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  const waited = performance.now() - start;
-
-  assert.ok(waited < 2200, "the player waited " + waited + "ms");
-  assert.ok(!first.includes("/site/"));
-  assert.ok(!first.includes("/ads/"));
-
-  await pause(2000);
-  c.http.delays.clear();
-  const second = await c.poll(NATIVE_1080, media("n", 103, "laaa", true));
-  assert.ok(second.includes(segment("site", 104)));
-});
-
-test("a lower quality ad-free stream is used while a better one is still loading", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  c.http.getResponses.set("autoplay-1080.m3u8", media("autoplay", 101, "llll", false));
-  c.http.delays.set("site-1080.m3u8", 3000);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-
-  const first = await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.ok(first.includes(segment("autoplay", 104)));
-
-  // The better (source quality) stream arrives later and takes over from its next new segment; moments already
-  // shown from the other stream are not repeated.
-  await pause(3500);
-  c.http.delays.clear();
-  c.http.getResponses.set("site-1080.m3u8", media("site", 103, "llll", false));
-  const later = await c.poll(NATIVE_1080, media("n", 103, "laaa", true));
-  assert.ok(later.includes(segment("site", 105)));
-  assert.ok(!later.includes(segment("site", 104)));
-});
-
-test("a slow refresh keeps the ad-free stream in use", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-
-  c.http.delays.set("site-1080.m3u8", 2500);
-  const out = await c.poll(NATIVE_1080, media("n", 103, "laaa", true));
-
-  assert.ok(out.includes(segment("site", 104)));
-  assert.ok(!out.includes("/ads/"));
-});
-
-test("an ad-free stream that keeps failing to refresh is replaced", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  c.http.getResponses.set("popout-1080.m3u8", media("popout", 103, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  assert.ok((await c.poll(NATIVE_1080, media("n", 102, "llaa", true))).includes("/site/"));
-
-  // The site stream dies: its last playlist is served once, then another ad-free stream is found.
-  c.http.getResponses.delete("site-1080.m3u8");
-  const bridged = await c.poll(NATIVE_1080, media("n", 103, "laaa", true));
-  assert.ok(bridged.includes(segment("site", 104)));
-
-  const replaced = await c.poll(NATIVE_1080, media("n", 104, "aaaa", true));
-  assert.ok(replaced.includes(segment("popout", 106)));
-  assert.ok(!replaced.includes("/ads/"));
-});
-
-test("slow failing refreshes still count, and the dead ad-free stream is left", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  assert.ok((await c.poll(NATIVE_1080, media("n", 102, "llaa", true))).includes("/site"));
-  // From here every refresh of that stream fails, and takes longer than a poll waits for it.
-  c.http.getResponses.delete("site-1080.m3u8");
-  c.http.delays.set("site-1080.m3u8", 500);
-  let out = "";
-  for (let poll = 0; (poll < 8 && out.includes("/site")) || poll === 0; poll++) {
-    await pause(700);
-    c.now += 2000;
-    out = await c.poll(NATIVE_1080, media("n", 103 + poll, "llaa", true));
-  }
-  assert.ok(!out.includes("/site"), "the dead stream is given up, not served for the whole break");
-});
-
-test("a player type that failed is skipped for a while", async () => {
-  const c = await watching();
-  const site = (request) => request.includes('"playerType":"site"') && !request.includes("anon-"); // (asked logged in)
-  c.http.postResponses.set('"playerType":"site"', '{"errors":[{"message":"server error"}]}');
-  c.backupHasAds("popout", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  c.backupHasAds("popout", true);
-  const siteRequests = c.http.requests.filter(site).length;
-
-  await c.poll(NATIVE_1080, media("n", 103, "laaa", true));
-
-  assert.strictEqual(c.http.requests.filter(site).length, siteRequests);
-});
-
-// a stitched ad no player type is free of: cut out, the player waits (as Twitch Morphed)
-
-test("when every player type has the ad, it plays covered black with its sound off: the stream doesn't stand still", async () => {
-  const c = await watching();
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-
-  const out = await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.ok(out.includes("/ads/") && out.includes(segment("n", 103)), out);
-  const cover = c.status().cover;
-  assert.ok(cover && !cover.held, "covered as an ad that plays (muted), not as a stream that waits");
-  assert.strictEqual(c.status().activity, MorAdblock.AD_PLAYED);
-  assert.match(c.status().problem, /other players had the ad as well/, "the hub says why the ad plays");
-  c.now += 2000;
-  const next = await c.poll(NATIVE_1080, media("n", 104, "aaaa", true));
-  assert.ok(next.includes("/ads/"), "the ad plays on: the player is never left without anything new");
-});
-
-test("the player's label shows from the first poll the picture waits on, and goes with the first that it doesn't", async () => {
-  const c = await watching();
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  c.http.delays.set("PlaybackAccessToken", 3000); // (a search still on its way: the ad held back meanwhile)
-  const changes = c.changes;
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.strictEqual(c.status().onPlayer, true, "on the very poll the ad is held back");
-  assert.strictEqual(c.status().bannerUntil, c.now + 5000, "paused, the label goes 5 s after the last poll");
-  assert.ok(c.changes > changes, "the tab is told at once");
-  // a copy turns up: the label goes on that poll, the hub says the copy plays
-  c.http.delays.delete("PlaybackAccessToken");
-  c.backupHasAds("site@android", false);
-  await new Promise((resolve) => setTimeout(resolve, 3200)); // (the slow search over)
-  c.now += 5000; // (past the wait between searches)
-  await c.poll(NATIVE_1080, media("n", 104, "llaa", true));
-  assert.strictEqual(c.status().onPlayer, true, "a copy plays: the player says it blocks the ad");
-  assert.match(c.status().banner, /^Blocking ads \(/);
-});
-
-test("the player says it blocks ads while a copy plays in the ad's place, and stops with the break", async () => {
-  const c = await watching();
-  c.backupHasAds("site@android", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  assert.strictEqual(c.status().onPlayer, false, "no label before a break");
-  const changes = c.changes;
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.strictEqual(c.status().onPlayer, true);
-  assert.match(c.status().banner, /^Blocking ads \(/);
-  assert.strictEqual(c.status().bannerUntil, c.now + 5000, "paused, the label goes 5 s after the last poll");
-  assert.ok(c.changes > changes, "the tab is told at once");
-  c.now += 2000;
-  await c.poll(NATIVE_1080, media("n", 104, "llll", false)); // the break over
-  assert.strictEqual(c.status().onPlayer, false);
-});
-
-test("the player's label goes as soon as the stream plays on, before the break is counted over", async () => {
-  const c = await watching();
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  c.http.delays.set("PlaybackAccessToken", 3000); // (a search still on its way: the ad held back meanwhile)
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.strictEqual(c.status().onPlayer, true);
-  const changes = c.changes;
-  c.now += 2000;
-  await c.poll(NATIVE_1080, media("n", 104, "llll", false)); // the ad gone: the picture moves again
-  assert.strictEqual(c.status().onPlayer, false);
-  assert.ok(c.changes > changes, "the tab is told at once");
-});
-
-test("a pre-roll with no ad-free stream reaches the player, never an empty playlist", async () => {
-  const c = await watching();
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  const out = await c.poll(NATIVE_1080, media("n", 0, "aaa", true)); // the stream's very first playlist
-  assert.ok(out.includes("/ads/"), out);
-  c.now += 2000;
-  const next = await c.poll(NATIVE_1080, media("n", 1, "aal", true));
-  assert.ok(next.includes(segment("n", 3)) && next.includes("/ads/"), next);
-});
-
-test("the ad is held back while a search runs, plays covered once it finds nothing, and a copy found later is played", async () => {
-  const c = await watching();
-  c.http.delays.set("PlaybackAccessToken", 3000); // every answer takes 3 s
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  const out = await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.ok(!out.includes("/ads/"), "still looking: held back");
-  assert.deepStrictEqual(c.problems(), [], "a search running: no problem yet");
-  await new Promise((resolve) => setTimeout(resolve, 3200)); // the search ends: nothing ad-free
-  c.now += 2000;
-  const later = await c.poll(NATIVE_1080, media("n", 104, "aaaa", true));
-  assert.ok(later.includes("/ads/"), "nothing ad-free: the ad plays");
-  assert.ok(c.status().cover && !c.status().cover.held, "covered, its sound off");
-  // the next search (4 s on) finds a copy free of it
-  c.backupHasAds("site", false);
-  c.now += 4000;
-  await c.poll(NATIVE_1080, media("n", 105, "aaaa", true));
-  assert.ok(c.lines.includes("Serving site 1920x1080 instead (searched 0ms) on somechannel"));
-  // (the copy's segments follow on from the ad the player already has: they come once it is past it)
-  c.http.getResponses.set("site-1080.m3u8", media("site", 106, "llll", false));
-  c.now += 2000;
-  const found = await c.poll(NATIVE_1080, media("n", 107, "aaaa", true));
-  assert.ok(found.includes("/site/"), found);
-});
-
-test("Twitch isn't flooded with requests while every player type has the ad", async () => {
-  const c = await watching();
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  const tokens = c.http.count("POST");
-  const requests = c.http.requests.length;
-
-  // The next poll two seconds later: no new search at all.
-  c.now += 2000;
-  await c.poll(NATIVE_1080, media("n", 103, "laaa", true));
-  assert.strictEqual(c.http.requests.length, requests);
-
-  // After the pause (4 s) it searches again, with the tokens it already has.
-  c.now += 4000;
-  await c.poll(NATIVE_1080, media("n", 104, "aaaa", true));
-  assert.strictEqual(c.http.count("POST"), tokens);
-  assert.ok(c.http.requests.length > requests);
-});
-
-// how a break ends
-
-test("the player gets Twitch's segments again after the break", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-
-  const out = await c.poll(NATIVE_1080, media("n", 106, "llll", false));
-
-  assert.ok(out.includes(segment("n", 109)));
-  assert.ok(!out.includes("site"));
-});
-
-test("a break replaced by an ad-free stream is counted once when it ends", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.strictEqual(c.status().breaks, 0);
-
-  await c.poll(NATIVE_1080, media("n", 106, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 107, "llll", false));
-
-  assert.strictEqual(c.status().breaks, 1);
-  assert.strictEqual(c.blocked, 1); // (told once, for the hub's count since install)
-  assert.strictEqual(c.status().activity, MorAdblock.BREAK_OVER);
-});
-
-test("the banner names the ad-free stream's quality until the break ends", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.strictEqual(c.status().banner, "Blocking ads (1080p)");
-  assert.strictEqual(c.status().activity, "Blocking ads (1080p)");
-  await c.poll(NATIVE_1080, media("n", 106, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 107, "llll", false));
-
-  assert.deepStrictEqual(c.notices, ["blocking 1080p", "over"]);
-  assert.strictEqual(c.status().banner, null);
-});
-
-test("an ad that plays shows no banner, and the hub says it played", async () => {
-  const c = await watching();
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-
-  await c.poll(NATIVE_1080, media("n", 0, "aaa", true)); // a pre-roll: nothing to wait on, it plays
-
-  assert.deepStrictEqual(c.notices, []);
-  assert.strictEqual(c.status().banner, null);
-  assert.strictEqual(c.status().activity, MorAdblock.AD_PLAYED);
-});
-
-test("the break ends when the ad segments are gone, even if the markers linger", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-
-  const out = await c.poll(NATIVE_1080, media("n", 106, "llll", true));
-  await c.poll(NATIVE_1080, media("n", 107, "llll", true));
-
-  assert.deepStrictEqual(c.notices, ["blocking 1080p", "over"]);
-  assert.ok(out.includes(segment("n", 109)));
-  assert.ok(!out.includes("weaver.example/site"));
-});
-
-test("one clean poll between two ads doesn't end the break", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  await c.poll(NATIVE_1080, media("n", 106, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 108, "llaa", true));
-
-  assert.strictEqual(c.status().breaks, 0);
-  assert.ok(!c.notices.includes("over"));
-});
-
-test("a quality left during the break doesn't hold it open", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  c.http.getResponses.set("site-720.m3u8", media("site720", 101, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-
-  // The player switched to 720p during the break and never polls 1080p again.
-  c.now += 7000;
-  await c.poll(NATIVE_720, media("m", 106, "llll", false));
-  await c.poll(NATIVE_720, media("m", 107, "llll", false));
-
-  assert.strictEqual(c.status().breaks, 1);
-});
-
-test("the break isn't over while another polled quality is still in it", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  c.http.getResponses.set("site-720.m3u8", media("site720", 101, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_720, media("m", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  await c.poll(NATIVE_720, media("m", 102, "llaa", true));
-
-  // 720p is clean again, but 1080p was polled moments ago and is still in the break.
-  await c.poll(NATIVE_720, media("m", 106, "llll", false));
-  await c.poll(NATIVE_720, media("m", 107, "llll", false));
-  assert.strictEqual(c.status().breaks, 0);
-  assert.ok(!c.notices.includes("over"));
-
-  // Once 1080p is left behind, the break ends, once.
-  c.now += 7000;
-  await c.poll(NATIVE_720, media("m", 108, "llll", false));
-  assert.strictEqual(c.status().breaks, 1);
-});
-
-// the player's numbering across a break
-
-test("after a break the player gets Twitch's own playlist again", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 101, "llaa", true)); // the ad: from the ad-free stream
-  await c.poll(NATIVE_1080, media("n", 103, "llll", false)); // clean once
-  await c.poll(NATIVE_1080, media("n", 104, "llll", false)); // clean twice: the break is over
-  assert.ok(c.notices.includes("over"));
-
-  const stitched = await c.poll(NATIVE_1080, media("n", 105, "llll", false));
-  const back = await c.poll(NATIVE_1080, media("n", 106, "llll", false));
-
-  // Twitch's own playlist again: its low latency hint and every segment, in Twitch's order...
-  assert.ok(back.includes("#EXT-X-TWITCH-PREFETCH:" + segment("n", 110)));
-  for (let s = 106; s <= 109; s++) assert.ok(back.includes(segment("n", s)));
-  // ...and each segment keeps the number the player knows it by: no jump, nothing played twice or skipped.
-  assertSameNumbers(stitched, back);
-  assertSameNumbers(back, await c.poll(NATIVE_1080, media("n", 107, "llll", false)));
-});
-
-test("after a break that was cut out the numbering goes on without a jump", async () => {
-  // No ad-free stream: the ad is cut out, so Twitch's numbers end up ahead of the player's.
-  const c = await watching();
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 101, "llaa", true));
-  await c.poll(NATIVE_1080, media("n", 103, "aall", true));
-  await c.poll(NATIVE_1080, media("n", 105, "llll", false));
-  const stitched = await c.poll(NATIVE_1080, media("n", 106, "llll", false));
-  const back = await c.poll(NATIVE_1080, media("n", 107, "llll", false));
-
-  assertSameNumbers(stitched, back);
-  assert.ok(discontinuitySequence(back) >= discontinuitySequence(stitched), "never a smaller discontinuity sequence");
-});
-
-test("numbers never go back across a break with an ad-free stream and its end", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  const served = [];
-  served.push(await c.poll(NATIVE_1080, media("n", 100, "llll", false)));
-  served.push(await c.poll(NATIVE_1080, media("n", 101, "llaa", true)));
-  served.push(await c.poll(NATIVE_1080, media("n", 103, "aall", true)));
-  for (let first = 105; first <= 130; first++) {
-    c.now += 2000;
-    served.push(await c.poll(NATIVE_1080, media("n", first, "llll", false)));
-  }
-  const numberOf = new Map();
-  let lastMedia = -Infinity;
-  let lastDiscontinuity = -Infinity;
-  for (const playlist of served) {
-    const given = numbers(playlist);
-    const first = given.size > 0 ? Math.min(...given.values()) : lastMedia;
-    assert.ok(first >= lastMedia, "the media sequence never goes back:\n" + playlist);
-    assert.ok(discontinuitySequence(playlist) >= lastDiscontinuity, "nor the discontinuity sequence:\n" + playlist);
-    lastMedia = first;
-    lastDiscontinuity = discontinuitySequence(playlist);
-    for (const [uri, number] of given) {
-      if (numberOf.has(uri)) assert.strictEqual(number, numberOf.get(uri), "a segment keeps its number: " + uri);
-      numberOf.set(uri, number);
-    }
-  }
-  assert.ok(served[served.length - 1].includes("#EXT-X-TWITCH-PREFETCH:" + segment("n", 134)),
-    "Twitch's own playlist in the end, with its prefetch hint");
-});
-
-test("a quality switched to after a break goes on with the same numbers", async () => {
-  // A break cut on 1080p (no ad-free stream) moves the stream's numbers; 720p, first polled after it, follows.
-  const c = await watching();
-  c.http.getResponses.clear();
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  c.now += 2000;
-  await c.poll(NATIVE_1080, media("n", 104, "aall", true));
-  let on1080 = null;
-  for (let first = 106; first <= 125; first++) {
-    c.now += 2000;
-    on1080 = await c.poll(NATIVE_1080, media("n", first, "llll", false));
-  }
-  c.now += 2000;
-  const on720 = await c.poll(NATIVE_720, media("m", 126, "llll", false));
-  assert.strictEqual(newest(on720), newest(on1080) + 1, "the next moment, one number on");
-  assert.strictEqual(discontinuitySequence(on720), discontinuitySequence(on1080));
-});
-
-test("a quality polled during a break and left goes on with the stream's numbers later", async () => {
-  // A break cut on 1080p; 720p polled once in it (cut too), then left; switched to minutes after the break.
-  const c = await watching();
-  c.http.getResponses.clear();
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  c.now += 2000;
-  await c.poll(NATIVE_720, media("m", 102, "llaa", true));
-  c.now += 2000;
-  await c.poll(NATIVE_1080, media("n", 104, "aall", true));
-  let on1080 = null;
-  for (let first = 106; first <= 200; first++) {
-    c.now += 2000;
-    on1080 = await c.poll(NATIVE_1080, media("n", first, "llll", false));
-  }
-  c.now += 2000;
-  const on720 = await c.poll(NATIVE_720, media("m", 201, "llll", false));
-  assert.strictEqual(newest(on720), newest(on1080) + 1, "the next moment, one number on: not where 720p was left");
-});
-
-// a stream moved to another playlist server, and other players' playlists
-
-test("a stream moved to another playlist server is followed", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  const moved = "https://video-weaver.other.hls.ttvnw.net/v1/playlist/moved.m3u8";
-  assert.ok(c.blocker.shouldInspect(moved));
-
-  // The old address stopped being polled, so the new one is the same stream on another server.
-  c.now += 3000;
-  const out = await c.poll(moved, media("n", 102, "llaa", true));
-
-  assert.ok(out.includes(segment("site", 104)));
-  assert.ok(c.knows(moved));
-  assert.deepStrictEqual(c.problems(), []);
-});
-
-test("a stream moved between two polls is followed at once", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  const moved = "https://euc11.playlist.ttvnw.net/v1/playlist/moved.m3u8";
-
-  // The next poll, at the usual ~2 s, already comes from the new server: its ad is blocked too.
-  c.now += 2000;
-  const out = await c.poll(moved, media("n", 102, "llaa", true));
-
-  assert.ok(out.includes(segment("site", 104)));
-  assert.ok(!out.includes("/ads/"), "no ad segment reaches the player");
-  assert.ok(c.knows(moved));
-});
-
 test("a moved stream is followed while another player is around", async () => {
   const c = await watching();
   await c.poll(NATIVE_1080, media("n", 100, "llll", false));
@@ -967,36 +414,6 @@ test("a moved stream is followed while another player is around", async () => {
   assert.ok(out.includes(segment("n", 104)));
   assert.ok(c.knows(moved), "taken as the stream watched");
   assert.strictEqual(c.blocker.sessionsByVariant.get(moved), c.blocker.sessionsByVariant.get(NATIVE_1080));
-  assert.deepStrictEqual(c.problems(), []);
-});
-
-test("a playlist blocked on its own is taken back when the stream turns out to have moved", async () => {
-  const c = await watching();
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  const moved = "https://euc12.playlist.ttvnw.net/v1/playlist/moved.m3u8";
-  // its first poll comes within a second of the old address's last: taken for another player at first
-  c.now += 500;
-  await c.poll(moved, media("n", 100, "llll", false));
-  // the old address is no longer polled: it was the stream moving, and an ad gets its ad-free stream again
-  c.backupHasAds("site", false);
-  c.now += 3000;
-  const out = await c.poll(moved, media("n", 102, "llaa", true));
-  assert.ok(out.includes(segment("site", 104)), "the stream's ad-free stream, not just a cut");
-});
-
-test("an unrelated playlist isn't taken for the stream moving servers", async () => {
-  const c = await watching();
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  const other = "https://euc11.playlist.ttvnw.net/v1/playlist/pbp.m3u8";
-  c.now += 3000;
-
-  const out = await c.poll(other, media("pbp", 500, "llaa", true));
-
-  assert.ok(!out.includes("/ads/"), "on its own: no ad-free stream for it, its ads cut out");
-  assert.ok(out.includes(segment("pbp", 500)));
-  // never mixed into the stream watched
-  const watched = await c.poll(NATIVE_1080, media("n", 101, "llll", false));
-  assert.ok(!watched.includes("pbp"));
   assert.deepStrictEqual(c.problems(), []);
 });
 
@@ -1014,63 +431,6 @@ test("another player of the same stream isn't taken for it moving", async () => 
   assert.strictEqual(await c.poll(NATIVE_1080, next), next);
 });
 
-test("another player's playlist is blocked on its own while the stream plays", async () => {
-  const c = await watching();
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  const other = "https://euc11.playlist.ttvnw.net/v1/playlist/other.m3u8";
-
-  c.now += 500;
-  const out = await c.poll(other, media("o", 500, "llaa", true));
-
-  assert.ok(!out.includes("/ads/") && out.includes(segment("o", 500)), "its ads cut out");
-  assert.ok(!(await c.poll(NATIVE_1080, media("n", 101, "llll", false))).includes("/o/"),
-    "not mixed into the stream watched");
-  assert.deepStrictEqual(c.problems(), []);
-});
-
-test("another player's ad shows no banner and counts no break", async () => {
-  const c = await watching();
-  const other = "https://euc11.playlist.ttvnw.net/v1/playlist/other.m3u8";
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  c.now += 400;
-  const out = await c.poll(other, media("o", 300, "llaa", true));
-  assert.ok(!out.includes("/ads/"));
-  assert.deepStrictEqual(c.notices, [], "not the stream on screen: no banner");
-  assert.strictEqual(c.status().banner, null);
-
-  await c.poll(other, media("o", 304, "llll", false));
-  await c.poll(other, media("o", 305, "llll", false));
-  assert.strictEqual(c.status().breaks, 0);
-  assert.strictEqual(c.status().activity, MorAdblock.WATCHING);
-});
-
-test("a live playlist whose stream wasn't seen is blocked on its own", async () => {
-  // A stream that was already playing, or loaded where its list of qualities wasn't seen.
-  const c = await watching();
-  c.now += 10 * 60 * 1000;
-  const unknown = "https://video-weaver.other.hls.ttvnw.net/v1/playlist/unknown.m3u8";
-
-  const out = await c.poll(unknown, media("n", 100, "llaa", true));
-
-  assert.ok(!out.includes("/ads/"), "no ad-free stream for it: its ads cut out");
-  assert.ok(c.knows(unknown));
-  assert.match(c.status().problem, /list of qualities wasn't seen; loading the page again/, "the hub says why");
-  assert.strictEqual(c.status().banner, "Waiting for ad-free feed", "likely the stream on screen: the hub says so");
-});
-
-// problems
-
-test("a break handled as usual reports no problem", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  await c.poll(NATIVE_1080, media("n", 106, "llll", false));
-
-  assert.deepStrictEqual(c.problems(), []);
-  assert.strictEqual(c.status().problem, null);
-});
-
 test("ad markers it doesn't recognise are reported", async () => {
   const c = await watching();
   const changed = media("n", 100, "llll", false).replaceAll("#EXT-X-TWITCH-ELAPSED-SECS:100.0",
@@ -1082,133 +442,18 @@ test("ad markers it doesn't recognise are reported", async () => {
   assert.strictEqual(c.status().problem, PROBLEMS.markers.join(" | ") + ': CLASS="twitch-video-ad"');
 });
 
-test("every player type failing is reported", async () => {
-  const c = await watching();
-  for (const type of PLAYER_TYPES) {
-    c.http.postResponses.set(asked(type), '{"errors":[{"message":"PersistedQueryNotFound"}]}');
-  }
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-
-  assert.deepStrictEqual(c.problems(), ["backups"]);
-  assert.ok(c.status().problem.startsWith(PROBLEMS.backups.join(" | ") + ": "));
-  assert.ok(c.status().problem.endsWith(": no access token"), c.status().problem);
-  assert.ok(!/@|~|site|autoplay|picture-by-picture/.test(c.status().problem.split(": ").slice(1).join(": ")),
-    "no player type's own name in the hub: " + c.status().problem);
-});
-
-test("an ad that plays because the other players have it too is explained in the hub", async () => {
-  const c = await watching();
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  await c.poll(NATIVE_1080, media("n", 0, "aaa", true)); // a pre-roll: it plays
-
-  assert.deepStrictEqual(c.problems(), ["backups"]);
-  assert.strictEqual(c.status().activity, MorAdblock.AD_PLAYED);
-  assert.match(c.status().problem, /^No ad-free copy \| .*other players had the ad as well/);
-});
-
-test("a player type without any video quality is a failure, not an ad", async () => {
-  const c = await watching();
-  for (const type of PLAYER_TYPES) c.http.getResponses.set("sig=sig-" + slug(type) + "&", "#EXTM3U\n");
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-
-  assert.ok(c.problems().includes("backups"));
-});
-
-test("requests that throw are reported like failing ones", async () => {
-  const c = await watching();
-  c.http.crashes.push("PlaybackAccessToken");
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-
-  const out = await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-
-  assert.ok(c.problems().includes("backups"));
-  assert.ok(out.includes("/ads/"), "nothing ad-free: the ad plays, covered");
-});
-
-test("the problem of having no ad-free stream goes when the break ends", async () => {
-  const c = await watching();
-  c.http.crashes.push("PlaybackAccessToken");
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.deepStrictEqual(c.problems(), ["backups"]);
-
-  await c.poll(NATIVE_1080, media("n", 104, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 105, "llll", false));
-
-  assert.strictEqual(c.status().breaks, 0); // (its ad played, covered: not a break blocked)
-  assert.deepStrictEqual(c.problems(), []);
-  assert.strictEqual(c.status().problem, null);
-});
-
-test("the problem of having no ad-free stream goes when a search finds one", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  c.http.crashes.push("PlaybackAccessToken");
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.deepStrictEqual(c.problems(), ["backups"]);
-
-  // Twitch answers again; the player types that failed are asked once more a while later. The ad the player
-  // already has plays on, and the ad-free stream takes over from after it.
-  c.http.crashes.length = 0;
-  c.http.getResponses.set("site-1080.m3u8", media("site", 106, "llll", false));
-  c.now += 16000;
-  const out = await c.poll(NATIVE_1080, media("n", 103, "laaa", true));
-
-  assert.ok(out.includes(segment("site", 106)), out);
-  assert.deepStrictEqual(c.problems(), []);
-  assert.strictEqual(c.status().problem, null);
-});
-
 test("only Twitch's changes are called updates", () => {
   assert.strictEqual(PROBLEMS.markers[0], "Needs an update");
   assert.strictEqual(PROBLEMS.playlist[0], "Needs an update");
   assert.ok(!PROBLEMS.backups[0].includes("update"), "the network or Twitch refusing");
   assert.ok(!PROBLEMS.failed[0].includes("update"));
+  assert.ok(!PROBLEMS.cover[0].includes("update"));
   assert.ok(!PROBLEMS.restart[0].includes("update") && !PROBLEMS.restarts[0].includes("update"));
-  assert.deepStrictEqual(Object.keys(PROBLEMS).sort(), ["backups", "failed", "markers", "playlist", "restart", "restarts"]);
+  assert.deepStrictEqual(Object.keys(PROBLEMS).sort(), ["backups", "cover", "failed", "markers", "playlist", "restart", "restarts"]);
   for (const [short, story] of Object.values(PROBLEMS)) {
     assert.ok(short.length > 0 && story.length > 0);
     assert.ok(!short.includes(" | ") && !story.includes(" | "), "the separator of the few words and the story");
   }
-});
-
-// what it says it is doing
-
-test("the status follows the stream as it happens", async () => {
-  const c = tab();
-  assert.strictEqual(c.status().activity, null);
-  await c.poll(MASTER_URL, Playlists.master(NATIVE_1080, NATIVE_720));
-  assert.strictEqual(c.status().activity, "No ads so far");
-  assert.strictEqual(c.changes, 1);
-
-  c.blocker.blocking("480p");
-  assert.strictEqual(c.status().activity, "Blocking ads (480p)");
-  c.blocker.blocking("480p"); // every poll of the break
-  assert.strictEqual(c.status().activity, "Blocking ads (480p)");
-  c.blocker.blocking(null); // still looking for an ad-free stream
-  assert.strictEqual(c.status().activity, "Blocking ads");
-  c.blocker.breakOver();
-  assert.strictEqual(c.status().activity, "Ad break over");
-  assert.deepStrictEqual(c.notices, ["blocking 480p", "blocking", "over"]);
-});
-
-test("a problem stays shown while the ad is handled, a newer one replaces it, the next stream starts clean", async () => {
-  const c = await watching();
-  c.blocker.report("backups", "usher returned 403");
-  assert.strictEqual(c.status().problem, PROBLEMS.backups.join(" | ") + ": usher returned 403");
-  c.blocker.blocking(null);
-  assert.strictEqual(c.status().problem, PROBLEMS.backups.join(" | ") + ": usher returned 403");
-  c.now += 1;
-  c.blocker.report("markers", "");
-  assert.strictEqual(c.status().problem, PROBLEMS.markers.join(" | "), "a newer one replaces it");
-
-  await c.poll(MASTER_URL, Playlists.master(NATIVE_1080, NATIVE_720));
-  assert.strictEqual(c.status().problem, null, "another stream starts clean");
-  assert.strictEqual(c.status().activity, "No ads so far");
 });
 
 test("a problem goes by itself a while after it last happened", async () => {
@@ -1271,86 +516,6 @@ test("of two problems the one that happened last is shown, and the other one aft
   assert.deepStrictEqual(c.problems(), ["markers"]);
 });
 
-test("the banner ends a while after the last poll that had an ad in it", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  assert.deepStrictEqual([c.status().banner, c.status().bannerUntil], [null, 0]);
-
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.deepStrictEqual([c.status().banner, c.status().bannerUntil], ["Blocking ads (1080p)", c.now + 5000]); // (on the player: 5 s past the last poll)
-
-  // every poll of the break moves its end on
-  c.now += 2000;
-  const told = c.changes;
-  await c.poll(NATIVE_1080, media("n", 103, "laaa", true));
-  assert.deepStrictEqual([c.status().banner, c.status().bannerUntil], ["Blocking ads (1080p)", c.now + 5000]); // (on the player: 5 s past the last poll)
-  assert.ok(c.changes > told, "the banner's new end is told");
-
-  // the stream is left during the break: no poll any more
-  c.now += BANNER_MS - 1;
-  assert.strictEqual(c.status().banner, "Blocking ads (1080p)");
-  c.now += 1;
-  assert.deepStrictEqual([c.status().banner, c.status().bannerUntil], [null, 0]);
-  assert.deepStrictEqual(c.notices, ["blocking 1080p"]);
-});
-
-test("the breaks blocked in a stream are counted", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  assert.strictEqual(c.status().breaks, 0);
-
-  // one replaced by the ad-free stream
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  await c.poll(NATIVE_1080, media("n", 106, "llll", false));
-  assert.strictEqual(c.status().breaks, 0);
-  await c.poll(NATIVE_1080, media("n", 107, "llll", false));
-  assert.strictEqual(c.status().breaks, 1);
-  assert.strictEqual(c.status().activity, MorAdblock.BREAK_OVER);
-
-  // clean polls after it count nothing
-  c.now += 2000;
-  await c.poll(NATIVE_1080, media("n", 108, "llll", false));
-  assert.strictEqual(c.status().breaks, 1);
-
-  // one with nothing ad-free (its ad played under the cover): not counted as blocked
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  c.now += 2000;
-  await c.poll(NATIVE_1080, media("n", 110, "llaa", true));
-  c.now += 2000;
-  await c.poll(NATIVE_1080, media("n", 114, "llll", false));
-  c.now += 2000;
-  await c.poll(NATIVE_1080, media("n", 115, "llll", false));
-  assert.strictEqual(c.status().breaks, 1);
-  assert.strictEqual(c.status().activity, MorAdblock.AD_PLAYED);
-});
-
-test("a new stream's list of qualities starts the status afresh", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  await c.poll(NATIVE_1080, media("n", 106, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 107, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 109, "llaa", true));
-  c.blocker.checkRequest("https://usher.ttvnw.net/api/v3/live/somechannel.m3u8");
-  let status = c.status();
-  assert.strictEqual(status.breaks, 1);
-  assert.strictEqual(status.banner, "Blocking ads (1080p)");
-  assert.notStrictEqual(status.problem, null);
-  const told = c.changes;
-
-  await c.poll("https://usher.ttvnw.net/api/v2/channel/hls/another.m3u8?token=t&sig=s",
-    Playlists.master("https://weaver.example/another-1080.m3u8"));
-
-  status = c.status();
-  assert.deepStrictEqual(status, { activity: MorAdblock.WATCHING, problem: null, banner: null, bannerUntil: 0,
-    onPlayer: false, cover: null, breaks: 0 });
-  assert.deepStrictEqual(c.problems(), []);
-  assert.strictEqual(c.changes, told + 1);
-});
-
 test("a list of qualities with no quality in it is no stream", async () => {
   const c = await watching();
   c.backupHasAds("site", false);
@@ -1366,37 +531,6 @@ test("a list of qualities with no quality in it is no stream", async () => {
   assert.deepStrictEqual(c.status(), before);
   assert.strictEqual(c.blocker.sessionsByVariant.size, sessions);
   assert.strictEqual(c.changes, told);
-});
-
-test("the log names the stream and what was served, without a line for every poll", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-
-  assert.ok(c.lines.some((line) => line.startsWith("Watching somechannel")));
-  assert.ok(c.lines.some((line) => line.startsWith("Serving site")));
-  assert.ok(!c.lines.some((line) => line.startsWith("Playlist ") || line.startsWith("Served ") || line.startsWith("HTTP ")));
-  const lines = c.lines.length;
-  await c.poll(NATIVE_1080, media("n", 103, "laaa", true));
-  assert.strictEqual(c.lines.length, lines, "a poll that changes nothing adds no line");
-});
-
-test("the detailed log has a line for every playlist asked for and handed out", async () => {
-  const c = await watching();
-  c.detailed = true;
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  await c.poll(NATIVE_1080, media("n", 103, "laaa", true));
-
-  const asked = c.lines.filter((line) => line.startsWith("Playlist somechannel 1920x1080 "));
-  assert.strictEqual(asked.length, 3);
-  assert.ok(asked[0].includes("sequence 100, 4 segments, 0 ads"));
-  assert.ok(asked[1].includes("sequence 102, 4 segments, 2 ads") && asked[1].includes("ad markers"));
-  assert.ok(asked[2].includes("sequence 103, 4 segments, 3 ads") && asked[2].endsWith(", in break"));
-  assert.strictEqual(c.lines.filter((line) => line.startsWith("Served somechannel: ")).length, 3);
-  assert.strictEqual(c.lines.filter((line) => line.startsWith("Serving site")).length, 2, "said with every poll then");
 });
 
 test("the served line says what the player was given", async () => {
@@ -1417,8 +551,6 @@ test("quality labels", () => {
   assert.strictEqual(MorAdblock.qualityLabel("640x360"), "360p");
   assert.strictEqual(MorAdblock.qualityLabel(null), null);
 });
-
-// the access token of another player type
 
 test("the token request asks as a web player for the source quality types", () => {
   const body = MorAdblock.tokenRequestBody("somechannel", "popout");
@@ -1447,113 +579,12 @@ test("a missing token is null", () => {
   assert.strictEqual(MorAdblock.parseToken("<html>bad gateway</html>"), null);
 });
 
-test("the token goes out with the client id and the device id, without a login", async () => {
-  const c = await watching();
-  const sent = [];
-  const post = c.http.post.bind(c.http);
-  c.http.post = (url, headers, body, signal) => {
-    sent.push({ url, headers });
-    return post(url, headers, body, signal);
-  };
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-
-  assert.ok(sent.length > 0);
-  for (const { url, headers } of sent) {
-    assert.strictEqual(url, "https://gql.twitch.tv/gql");
-    assert.ok(headers["Client-ID"].length > 0);
-    assert.ok(!Object.keys(headers).some((name) => name.toLowerCase() === "authorization"));
-  }
-  assert.ok(sent.some(({ headers }) => headers["X-Device-Id"] === "device"));
-});
-
-test("the logged-out copies go out without the page's login or details, as a device of their own", async () => {
-  const c = await watching();
-  c.blocker.pageHeaders = () => ({ authorization: "OAuth secret", "client-integrity": "integrity", "client-session-id": "session",
-    "x-device-id": "device" });
-  const sent = [];
-  const post = c.http.post.bind(c.http);
-  c.http.post = (url, headers, body, signal) => {
-    sent.push({ headers, body });
-    return post(url, headers, body, signal);
-  };
-  await c.blocker.fetchToken("somechannel", "autoplay~anon");
-  await c.blocker.fetchToken("somechannel", "autoplay");
-  const [anon, page] = sent.map((s) => s.headers);
-  assert.deepStrictEqual(Object.keys(anon).sort(), ["Client-ID", "Content-Type", "X-Device-Id"]);
-  assert.match(anon["X-Device-Id"], /^[a-z0-9]{32}$/);
-  assert.notStrictEqual(anon["X-Device-Id"], "device");
-  assert.strictEqual(page.Authorization, "OAuth secret");
-  assert.strictEqual(sent[0].body, sent[1].body, "the same ask, only who asks differs");
-  assert.ok(MorAdblock.PLAYER_TYPES.indexOf("autoplay~anon") > MorAdblock.PLAYER_TYPES.indexOf("autoplay"),
-    "logged out comes after every logged-in ask");
-});
-
 test("the usher address gets the other token and keeps its other parameters", () => {
   const token = MorAdblock.parseToken(tokenResponse("site"));
   const url = MorAdblock.usherUrl("https://usher.ttvnw.net/api/v2/channel/hls/x.m3u8?token=old&a=1&sig=old", token);
 
   assert.strictEqual(url, "https://usher.ttvnw.net/api/v2/channel/hls/x.m3u8?a=1&sig=sig-site"
     + "&token=%7B%22player_type%22%3A%22site%22%7D");
-});
-
-test("the player starting the stream again mid-break onto a playlist without the ad ends the break", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.strictEqual(c.status().banner, "Blocking ads (1080p)");
-
-  const again = "https://weaver.example/again-1080.m3u8";
-  c.now += 2000;
-  await c.poll(MASTER_URL, Playlists.master(again));
-  await c.poll(again, media("r", 300, "llll", false));
-  assert.strictEqual(c.status().banner, "Blocking ads (1080p)"); // the playlist left may still be the one played
-  c.now += 6000;
-  await c.poll(again, media("r", 303, "llll", false));
-
-  assert.strictEqual(c.status().banner, null);
-  assert.strictEqual(c.status().activity, "Ad break over");
-  assert.strictEqual(c.status().breaks, 1);
-});
-
-test("a stream that stops asking mid-break (paused, or left) is not said to have had its break end", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  c.now += 16000;
-  assert.strictEqual(c.status().banner, null);
-  assert.strictEqual(c.status().activity, "Stopped during an ad break");
-  assert.strictEqual(c.status().breaks, 0);
-  await c.poll(NATIVE_1080, media("n", 110, "llaa", true)); // played again: the break goes on
-  assert.strictEqual(c.status().banner, "Blocking ads (1080p)");
-});
-
-test("why no ad-free stream could be had is said without the player type it was asked as", async () => {
-  const c = await watching();
-  c.http.postResponses.clear(); // every token request fails
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  const problem = c.status().problem;
-  assert.ok(problem.startsWith("No ad-free copy | "), problem);
-  assert.ok(!/(site|popout|mobile_web|embed|autoplay): /.test(problem), problem);
-});
-
-test("a break ended by the player starting the stream again drops what its search was still fetching", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  const left = c.blocker.sessionsByVariant.get(NATIVE_1080);
-  const generation = left.breakGeneration;
-  const again = "https://weaver.example/again-1080.m3u8";
-  await c.poll(MASTER_URL, Playlists.master(again));
-  c.now += 6000;
-  await c.poll(again, media("r", 303, "llll", false));
-  assert.strictEqual(left.breakGeneration, generation + 1); // searches of the break left are stale now
-  assert.strictEqual(left.backupResults.size, 0);
 });
 
 test("a list of qualities naming a playlist the player is on adds its other qualities to that stream", async () => {
@@ -1591,167 +622,6 @@ test("a list of qualities naming playlists of two streams of the channel goes to
   assert.strictEqual(c.blocker.sessionsByVariant.get(again), newest);
 });
 
-// the review of 2.0.1
-
-test("a pre-roll is never held back into an empty playlist, even while the search is slow", async () => {
-  const c = await watching();
-  c.http.delays.set("PlaybackAccessToken", 3000);
-  const out = await c.poll(NATIVE_1080, media("n", 0, "aaa", true)); // the stream's first playlist, all ad
-  assert.ok(out.includes("/ads/"), "plays meanwhile: " + out);
-  assert.strictEqual(c.status().activity, MorAdblock.AD_PLAYED);
-});
-
-test("a break an ad of which played ends saying so, even when the rest of it was replaced", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  c.http.crashes.push("PlaybackAccessToken");
-  await c.poll(NATIVE_1080, media("n", 100, "aaaa", true)); // a pre-roll: plays
-  c.http.crashes.length = 0;
-  c.http.getResponses.set("site-1080.m3u8", media("site", 106, "llll", false));
-  c.now += 16000;
-  await c.poll(NATIVE_1080, media("n", 103, "laaa", true)); // replaced from here
-  await c.poll(NATIVE_1080, media("n", 110, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 111, "llll", false));
-  assert.strictEqual(c.status().activity, MorAdblock.AD_PLAYED);
-  assert.strictEqual(c.status().breaks, 0);
-});
-
-test("an ad that played in a stream left mid-break doesn't count against the next stream", async () => {
-  const c = await watching();
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true)); // plays, and the stream is left
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, false);
-  c.now += 10 * 60 * 1000;
-  await c.poll(MASTER_URL, Playlists.master(NATIVE_1080, NATIVE_720)); // the next stream
-  await c.poll(NATIVE_1080, media("n", 500, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 502, "llaa", true)); // replaced
-  await c.poll(NATIVE_1080, media("n", 506, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 507, "llll", false));
-  assert.strictEqual(c.status().breaks, 1);
-  assert.strictEqual(c.status().activity, MorAdblock.BREAK_OVER);
-});
-
-test("another quality's search finishing doesn't let this quality's ad through", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  c.http.delays.set("PlaybackAccessToken", 2000);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true)); // 1080p's search, held back
-  const out = await c.poll(NATIVE_720, media("m", 102, "llaa", true)); // 720p while it ends
-  assert.ok(!out.includes("/ads/"), out);
-  assert.notStrictEqual(c.status().activity, MorAdblock.AD_PLAYED);
-});
-
-test("once an ad of the break has played, a later slow search doesn't hold the rest of it back", async () => {
-  const c = await watching();
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  await c.poll(NATIVE_1080, media("n", 100, "aaaa", true)); // a pre-roll: plays
-  c.http.delays.set("PlaybackAccessToken", 3000);
-  c.http.delays.set("m3u8", 3000);
-  c.now += 16000; // past the pause between searches
-  const out = await c.poll(NATIVE_1080, media("n", 104, "aaaa", true));
-  assert.ok(out.includes("/ads/n107"), out);
-});
-
-test("a report's snapshot of the ad blocker is plain data saying how each stream stands", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  const snap = JSON.parse(JSON.stringify(c.blocker.snapshot()));
-  assert.strictEqual(snap.sessions.length, 1);
-  const s = snap.sessions[0];
-  assert.strictEqual(s.inAdBreak, true);
-  assert.deepStrictEqual(s.backups.map((b) => b.playerType), ["site"]);
-  assert.strictEqual(s.stitchers[0].rewriting, true);
-  assert.strictEqual(snap.activity, "Blocking ads (1080p)");
-});
-
-test("an ad that plays because Twitch's other players didn't answer in time says so, not that they had the ad",
-  async () => {
-    const c = await watching();
-    for (const type of PLAYER_TYPES) c.http.delays.set(asked(type), 20000);
-    await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-    await c.poll(NATIVE_1080, media("n", 102, "llaa", true)); // held back while the search runs
-    await pause(8300); // (the search's 8 s run out)
-    await c.poll(NATIVE_1080, media("n", 104, "llaa", true));
-    assert.match(c.status().problem, /^No ad-free copy \| .*didn't answer in time$/);
-  });
-
-test("an ad that plays because the search itself failed says why it failed", async () => {
-  const c = await watching();
-  c.blocker.search = async () => { throw new Error("boom"); };
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.match(c.status().problem, /search for an ad-free stream.*boom/);
-  assert.ok(!/had the ad as well/.test(c.status().problem), c.status().problem);
-});
-
-test("an ad that plays because every player type failed moments ago says so", async () => {
-  const c = await watching();
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  const session = [...c.blocker.sessionsByVariant.values()][0];
-  for (const type of PLAYER_TYPES) session.failedPlayerTypes.set(type, c.now);
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.match(c.status().problem, /failed moments ago/);
-});
-
-test("a search that fails after the poll stopped waiting for it is logged, and is why the ad played", async () => {
-  const c = await watching();
-  let calls = 0;
-  c.blocker.search = async () => {
-    calls += 1;
-    if (calls === 1) {
-      await pause(2500); // (longer than a poll waits)
-      throw new Error("late boom");
-    }
-    return null;
-  };
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  await pause(2700);
-  await c.poll(NATIVE_1080, media("n", 104, "llaa", true));
-  assert.ok(c.lines.some((line) => line.includes("Backup search failed: late boom")));
-  assert.match(c.status().problem, /late boom/);
-});
-
-// Polls Twitch's own clean playlist until the stitcher hands it back (at most 12 polls).
-async function untilHandedBack(c, from) {
-  for (let n = from; n < from + 12 && !c.lines.some((l) => l.startsWith("Back to Twitch's own playlist")); n++) {
-    await c.poll(NATIVE_1080, media("n", n, "llll", false));
-  }
-}
-
-test("Twitch's player starts again once when a break answered with an ad-free copy is over, so its sound is in step",
-  async () => {
-    const c = await watching();
-    let restarts = 0;
-    c.blocker.restart = () => { restarts += 1; };
-    c.backupHasAds("site", false);
-    await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-    await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-    assert.strictEqual(restarts, 0, "not while the ad-free copy plays");
-    await c.poll(NATIVE_1080, media("n", 106, "llll", false));
-    await c.poll(NATIVE_1080, media("n", 107, "llll", false));
-    assert.strictEqual(c.status().activity, MorAdblock.BREAK_OVER);
-    assert.strictEqual(restarts, 1, "as soon as the break is over, not when the stitched part has left the playlist");
-    await untilHandedBack(c, 108);
-    for (let n = 120; n < 125; n++) await c.poll(NATIVE_1080, media("n", n, "llll", false));
-    assert.strictEqual(restarts, 1, "once");
-  });
-
-test("a break whose ad played under the cover ends with the player's sound put back in step, once", async () => {
-  const c = await watching();
-  let restarts = 0;
-  c.blocker.restart = () => { restarts += 1; };
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  await untilHandedBack(c, 106);
-  assert.strictEqual(restarts, 1, "an ad's own sound and picture leave the player out of step (2.0.7)");
-});
-
 test("a player that couldn't be started again is said in the hub, and goes when one is", async () => {
   const c = await watching();
   c.blocker.restarted(false, "Twitch's player wasn't found");
@@ -1768,47 +638,6 @@ async function copiedBreak(c, at) {
   await c.poll(NATIVE_1080, media("n", at + 6, "llll", false));
   await c.poll(NATIVE_1080, media("n", at + 7, "llll", false));
 }
-
-test("a break that ends on another quality starts Twitch's player again too", async () => {
-  const c = await watching();
-  let restarts = 0;
-  c.blocker.restart = () => { restarts += 1; };
-  c.backupHasAds("site", false);
-  c.http.getResponses.set("site-720.m3u8", media("site720", 101, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  c.now += 7000; // the player switched to 720p at the ad's end
-  await c.poll(NATIVE_720, media("m", 106, "llll", false));
-  assert.ok(c.lines.some((l) => l.endsWith("(quality changed)")));
-  assert.strictEqual(restarts, 1);
-});
-
-test("every break an ad-free copy played in ends with a restart, however close; past 3 in 10 minutes Mor stops",
-  async () => {
-    const c = await watching();
-    let restarts = 0;
-    c.blocker.restart = () => { restarts += 1; };
-    c.backupHasAds("site", false);
-    await copiedBreak(c, 100);
-    assert.strictEqual(restarts, 1);
-    c.now += 16000;
-    await copiedBreak(c, 120);
-    assert.strictEqual(restarts, 2, "a second break 16 s later");
-    c.now += 16000;
-    await copiedBreak(c, 140);
-    assert.strictEqual(restarts, 3);
-    assert.strictEqual(c.status().problem, null);
-    c.now += 16000;
-    await copiedBreak(c, 160);
-    assert.strictEqual(restarts, 3, "no fourth in 10 minutes");
-    assert.match(c.status().problem, /^Sound may lag \| .*3 times in 10 minutes/);
-    c.now += 60000;
-    assert.match(c.status().problem, /3 times in 10 minutes/, "kept while the limit holds");
-    c.now += 9 * 60 * 1000;
-    assert.strictEqual(c.status().problem, null, "gone once restarts are free again, without another break");
-    await copiedBreak(c, 400);
-    assert.strictEqual(restarts, 4, "ten minutes on, again");
-  });
 
 test("a restart that didn't happen is tried again with growing waits, its notice staying until one does", async () => {
   const c = await watching();
@@ -1841,8 +670,6 @@ test("a new stream in the player ends the tries and the notice: it started afres
   assert.strictEqual(restarts, 0);
 });
 
-// where the ad-free copies come from: player types asked as Android too, the page's own headers, asked ahead
-
 test("a backup type names its player type and platform; autoplay is always asked as Android", () => {
   const body = (type) => JSON.parse(MorAdblock.tokenRequestBody("chan", type)).variables;
   assert.deepStrictEqual([body("site@android").playerType, body("site@android").platform], ["site", "android"]);
@@ -1850,113 +677,13 @@ test("a backup type names its player type and platform; autoplay is always asked
     ["picture-by-picture", "android"]);
   assert.strictEqual(body("site").platform, "web");
   assert.strictEqual(body("autoplay").platform, "android");
-  assert.strictEqual(PLAYER_TYPES[0], "site@android", "the full-quality Android copy is the one wanted most");
+  assert.strictEqual(COPY_TYPES[0], "site@android~anon", "the full-quality copy is the one wanted most");
+  assert.ok(COPY_TYPES.every((type) => MorAdblock.typeParts(type).anon), "every copy is asked logged out");
 });
 
-test("a token ask carries the page's own headers, and nothing else of it", () => {
-  const headers = MorAdblock.tokenHeaders({ "authorization": "OAuth abc", "x-device-id": "pagedevice",
-    "client-version": "v1", "client-session-id": "s1", "client-integrity": "i1", "cookie": "secret", "client-id": "other" },
-  "mine");
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(headers)), { "Client-ID": "kimne78kx3ncx6brgo4mv6wki5h1ko",
-    "X-Device-Id": "pagedevice", "Content-Type": "text/plain;charset=UTF-8", "Authorization": "OAuth abc",
-    "Client-Version": "v1", "Client-Session-Id": "s1", "Client-Integrity": "i1" });
-  // the page's not seen yet, or a header it sent empty: Mor's own device id, nothing made up
-  assert.deepStrictEqual(Object.keys(MorAdblock.tokenHeaders({ "authorization": "undefined", "client-version": "" }, "mine")),
-    ["Client-ID", "X-Device-Id", "Content-Type"]);
-});
-
-test("the blocker's token asks carry the headers the page sends at the time", async () => {
-  const c = await watching();
-  const seen = [];
-  const post = c.http.post.bind(c.http);
-  c.http.post = (url, headers, body, signal) => { seen.push(headers); return post(url, headers, body, signal); };
-  c.blocker.pageHeaders = () => ({ "client-version": "v9", "x-device-id": "pagedevice" });
-  c.backupHasAds("site", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.ok(seen.length > 0);
-  const asPage = seen.filter((h) => h["X-Device-Id"] !== c.blocker.anonDeviceId);
-  assert.ok(asPage.length > 0);
-  assert.ok(asPage.every((h) => h["Client-Version"] === "v9" && h["X-Device-Id"] === "pagedevice")); // (the logged-out ones: their own)
-});
-
-test("the Android copy at full quality is preferred when it is clean", async () => {
-  const c = await watching();
-  c.backupHasAds("site", false);
-  c.backupHasAds("site@android", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  const out = await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.ok(out.includes("/site-android/"), out);
-});
-
-// A tab whose stream loads with asking ahead on; c.ahead() runs the delayed ask now.
-async function loadedAhead() {
-  const c = tab();
-  c.blocker.prewarm = true;
-  for (const type of PLAYER_TYPES) {
-    c.http.postResponses.set(asked(type), tokenResponse(slug(type)));
-    c.http.getResponses.set("sig=sig-" + slug(type) + "&", Playlists.master(
-      "https://weaver.example/" + slug(type) + "-1080.m3u8", "https://weaver.example/" + slug(type) + "-720.m3u8"));
-  }
-  let delayed = null;
-  c.blocker.timers = { setTimeout: (fn) => { delayed = fn; return 0; }, clearTimeout: () => {} };
-  await c.poll(MASTER_URL, Playlists.master(NATIVE_1080, NATIVE_720));
-  c.blocker.timers = timers;
-  c.ahead = async () => { assert.ok(delayed, "asking ahead was scheduled"); delayed(); await pause(20); };
-  return c;
-}
-
-test("every other player's list of qualities is asked for once the stream plays, and its first break uses them", async () => {
-  const c = await loadedAhead();
-  assert.strictEqual(c.http.count("POST"), 0, "nothing asked at the load itself");
-  c.now += 2000;
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.ahead();
-  assert.strictEqual(c.http.count("POST"), PLAYER_TYPES.length, "one token per type");
-  const session = [...c.blocker.sessionsByVariant.values()][0];
-  assert.deepStrictEqual([...session.backupMasters.keys()].sort(), [...PLAYER_TYPES].sort());
-  // the break: no new token, the lists asked ahead are used
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, type !== "site@android");
-  const out = await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.ok(out.includes("/site-android/"), out);
-  assert.strictEqual(c.http.count("POST"), PLAYER_TYPES.length);
-});
-
-test("a channel left before its stream played asks nothing ahead (flicking through channels)", async () => {
-  const c = await loadedAhead();
-  c.now += 4000; // no playlist polled since the load
-  await c.ahead();
-  assert.strictEqual(c.http.count("POST"), 0);
-});
-
-test("a break while the lists asked ahead are on their way waits for them instead of asking again", async () => {
-  const c = await loadedAhead();
-  for (const type of PLAYER_TYPES) c.http.delays.set(asked(type), 50);
-  c.now += 2000;
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.ahead();
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, type !== "site@android");
-  const out = await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.ok(out.includes("/site-android/"), out);
-  await pause(100);
-  assert.strictEqual(c.http.count("POST"), PLAYER_TYPES.length, "each token asked once");
-});
-
-test("Twitch's player started again (new playlists) keeps the other players' lists asked ahead", async () => {
-  const c = await loadedAhead();
-  c.now += 2000;
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.ahead();
-  const asked = c.http.count("POST");
-  // the player's new ask: the same channel, playlists at new addresses
-  const NEW_1080 = NATIVE_1080.replace(".m3u8", "-new.m3u8");
-  c.now += 1000;
-  await c.poll(MASTER_URL, Playlists.master(NEW_1080, NATIVE_720.replace(".m3u8", "-new.m3u8")));
-  await c.poll(NEW_1080, media("n", 100, "llll", false));
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, type !== "site@android");
-  const out = await c.poll(NEW_1080, media("n", 102, "llaa", true));
-  assert.ok(out.includes("/site-android/"), c.lines.join(" / "));
-  assert.strictEqual(c.http.count("POST"), asked, "no token asked inside the break");
+test("a token ask carries Twitch's web client id and a device id, nothing else", () => {
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(MorAdblock.tokenHeaders("mine"))), { "Client-ID": "kimne78kx3ncx6brgo4mv6wki5h1ko",
+    "X-Device-Id": "mine", "Content-Type": "text/plain;charset=UTF-8" });
 });
 
 test("a token's view of the ask is said without the user's id, address or device", () => {
@@ -1969,143 +696,326 @@ test("a token's view of the ask is said without the user's id, address or device
   assert.strictEqual(MorAdblock.describeToken("{"), "unreadable");
 });
 
-test("each token asked is logged with what Twitch made of it and which of the page's headers went with it", async () => {
-  const c = await watching();
-  c.blocker.pageHeaders = () => ({ "authorization": "OAuth secret", "client-version": "v9" });
-  c.backupHasAds("site@android", false);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  const line = c.lines.find((l) => l.startsWith("Token site@android for "));
-  assert.ok(line, c.lines.join(" / "));
-  assert.match(line, /\(sent X-Device-Id, Authorization, Client-Version\)$/);
-  assert.ok(!c.lines.some((l) => l.includes("OAuth secret")), "never the login itself");
-});
+// breaks: the ad goes to Twitch's player (covered on the page) unless a copy proved free of it
 
-test("the iOS copies are asked for too, the full-quality one right after the Android one", () => {
-  assert.deepStrictEqual(PLAYER_TYPES.slice(0, 2), ["site@android", "site@ios"]);
-  assert.ok(PLAYER_TYPES.includes("picture-by-picture@ios"));
-  const body = JSON.parse(MorAdblock.tokenRequestBody("chan", "site@ios")).variables;
-  assert.deepStrictEqual([body.playerType, body.platform], ["site", "ios"]);
-});
+// The stream's copies asked for (as the stream loads), each answering with the playlist the test sets.
+async function warm(c) {
+  const session = c.blocker.sessionsByVariant.get(NATIVE_1080);
+  for (const type of COPY_TYPES) c.blocker.askCopy(session, type, c.now);
+  await Promise.all([...session.copies.values()].map((copy) => copy.asking));
+  return session;
+}
 
-// the fail-safe: an ad no copy could replace is covered on the player, its sound off, with the time it ends
+// A copy's playlist at the stream's moment: sequence first, kinds as in Playlists.media.
+function copyIs(c, type, first, kinds) {
+  c.http.getResponses.set(slug(type) + "-1080.m3u8", media(slug(type), first, kinds, kinds.includes("a")));
+}
 
-test("an ad's end is read from its DATERANGE and its segments, as stream times", () => {
-  const H = require("../lib/hls.js");
-  const text = media("n", 0, "aaa", true); // the ad announced for 30 s from the stream's 0 s, 3 ad segments of 2 s
-  const times = H.adTimes(H.parseMedia(text, null), text);
-  assert.strictEqual(times.end - Playlists.START, 30000);
-  assert.strictEqual(times.newest - Playlists.START, 6000);
-  const plain = media("n", 0, "llll", false); // no ad: no end
-  assert.strictEqual(H.adTimes(H.parseMedia(plain, null), plain).end, H.UNKNOWN_TIME);
-});
+// Polls every 2 s from sequence first on, the stream's playlist made by kinds(i) (i: polls so far); -> the outputs.
+async function polls(c, first, count, kinds, beforeEach = () => {}) {
+  const outs = [];
+  for (let i = 0; i < count; i++) {
+    beforeEach(i);
+    outs.push(await c.poll(NATIVE_1080, media("n", first + i, kinds(i), kinds(i).includes("a"))));
+    await pause(0); // (the copies' reads started by the poll come in)
+    c.now += 2000;
+  }
+  return outs;
+}
 
-test("an ad that plays (no ad-free copy, nothing to wait on) is covered until the stream is well past its end", async () => {
-  const c = await watching();
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  assert.strictEqual(c.status().cover, null);
-  await c.poll(NATIVE_1080, media("n", 0, "aaa", true)); // a pre-roll
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.status().cover)),
-    { channel: "somechannel", endsInMs: 24000, at: c.now, held: false });
-  assert.strictEqual(c.status().onPlayer, false, "no label under the cover");
-  c.now += 24000;
-  await c.poll(NATIVE_1080, media("n", 12, "aaal", true)); // the ad's last segments, to 30 s
-  c.now += 6000;
-  await c.poll(NATIVE_1080, media("n", 15, "llll", false)); // the ad over in the stream, 8 s ago
-  assert.strictEqual(c.status().cover.endsInMs, -8000, "kept: the player plays some seconds behind");
-  c.now += 30000;
-  await c.poll(NATIVE_1080, media("n", 30, "llll", false));
-  assert.strictEqual(c.status().cover, null);
-});
-
-test("an ad with no ad-free copy found is covered with its time left, as played; a copy found ends it", async () => {
-  const c = await watching();
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  const cover = c.status().cover;
-  assert.ok(cover && !cover.held, "the ad plays covered, told as played (muted)");
-  assert.strictEqual(cover.channel, "somechannel");
-  c.backupHasAds("site@android", false);
-  c.now += 5000;
-  await c.poll(NATIVE_1080, media("n", 103, "laaa", true));
-  assert.strictEqual(c.status().cover.endsInMs, 0, "a copy plays: the cover ends with the ad already given to the player");
-});
-
-test("an ad held back is not covered while the first search for a copy is still on its way", async () => {
+test("a stitched ad with no copy goes to Twitch's player as Twitch sent it, its markers kept, and the hub says why", async () => {
   const c = await watching();
   await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  c.http.delays.set("PlaybackAccessToken", 3000); // (the token asks take their time)
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true));
-  assert.strictEqual(c.status().onPlayer, true);
-  assert.strictEqual(c.status().cover, null);
+  const text = media("n", 101, "llla", true);
+  const out = await c.poll(NATIVE_1080, text);
+  assert.strictEqual(out, text, "untouched: Twitch's player knows it plays an ad, and the page covers it");
+  assert.strictEqual(c.status().activity, MorAdblock.AD_PLAYED);
+  assert.match(c.status().problem, /^No ad-free copy \| .*no copy of the stream could be had/);
+  assert.strictEqual(c.status().banner, null, "nothing on the player but the page's cover");
+  assert.ok(c.lines.some((line) => /^Ad break on somechannel/.test(line)));
 });
 
-test("a break of several ads is counted to its whole length, given on its first ad", () => {
-  const H = require("../lib/hls.js");
-  const first = '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="2026-10-28T12:00:00.000Z",'
-    + 'DURATION=15.217,X-TV-TWITCH-AD-POD-FILLED-DURATION="62",X-TV-TWITCH-AD-POD-POSITION="0"';
-  const text = media("n", 0, "aaa", false).replace("#EXT-X-TWITCH-ELAPSED-SECS:100.0\n", "#EXT-X-TWITCH-ELAPSED-SECS:100.0\n" + first + "\n");
-  assert.strictEqual(H.adTimes(H.parseMedia(text, null), text).end - Playlists.START, 62000);
-  const later = text.replace('POD-POSITION="0"', 'POD-POSITION="1"'); // (a later ad's: its own length only)
-  assert.strictEqual(H.adTimes(H.parseMedia(later, null), later).end - Playlists.START, 15217);
-});
-
-test("an ad-free copy found while a covered ad plays ends the cover with the ad the player already has", async () => {
+test("an ad behind the stream's newest segment is no break: played or passed by, it goes as Twitch sent it", async () => {
   const c = await watching();
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  await c.poll(NATIVE_1080, media("n", 0, "aaa", true)); // a pre-roll, covered: 24 s past the newest segment
-  assert.strictEqual(c.status().cover.endsInMs, 24000);
-  c.backupHasAds("site@android", false);
-  c.now += 5000;
-  const out = await c.poll(NATIVE_1080, media("n", 1, "aaa", true));
-  assert.ok(!out.includes("/ads/n3"), "the copy plays");
-  assert.ok(c.status().cover.endsInMs <= 0, "only what the player has of the ad stays covered");
+  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
+  // (a player loaded into a pre-roll whose stream has gone on after it, or ad segments its player skipped)
+  const text = media("n", 101, "aall", true);
+  assert.strictEqual(await c.poll(NATIVE_1080, text), text, "its markers kept: they are what its player goes by");
+  assert.strictEqual(c.status().activity, MorAdblock.WATCHING);
+  assert.ok(!c.lines.some((line) => line.startsWith("Ad break on")));
 });
 
-test("an announced end later than the stream's return is cut back once the stream is clearly back", async () => {
+test("the copies are asked for logged out as the stream loads, then read every so often, every poll in a break", async () => {
   const c = await watching();
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  await c.poll(NATIVE_1080, media("n", 0, "aaa", true)); // announced to 30 s, its segments end at 6 s
-  c.now += 10000;
-  await c.poll(NATIVE_1080, media("n", 5, "llll", false)); // the stream back from 10 s, newest 18 s
-  assert.strictEqual(c.status().cover.endsInMs, 6000 - 18000);
+  await warm(c);
+  for (const type of COPY_TYPES) {
+    assert.strictEqual(c.http.count("POST") >= 1 && c.http.requests.some((r) => r.startsWith("POST") && r.includes(asked(type))), true, type);
+    copyIs(c, type, 100, "llll");
+  }
+  const reads = () => c.http.requests.filter((r) => r.startsWith("GET") && r.includes("-1080.m3u8") && !r.includes("native")).length;
+  await polls(c, 100, 5, () => "llll"); // 8 s: one read of each
+  assert.strictEqual(reads(), COPY_TYPES.length);
+  c.now += WARM_READ_MS;
+  await polls(c, 105, 1, () => "llll");
+  assert.strictEqual(reads(), 2 * COPY_TYPES.length, "read again after WARM_READ_MS");
+  await polls(c, 106, 3, () => "llla");
+  assert.strictEqual(reads(), 5 * COPY_TYPES.length, "every poll in a break");
 });
 
-test("a covered ad is told to the page with every poll, so its count starts afresh each time", async () => {
+test("a copy free of the ad for PROVEN_MS of the break plays in its place, telling Twitch's player the stream is back", async () => {
   const c = await watching();
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  await c.poll(NATIVE_1080, media("n", 0, "aaa", true));
-  const changes = c.changes;
-  c.now += 2000;
-  await c.poll(NATIVE_1080, media("n", 1, "aaa", true));
-  assert.ok(c.changes > changes);
-  assert.strictEqual(c.status().cover.at, c.now);
+  await warm(c);
+  copyIs(c, "site@android~anon", 100, "llll");
+  copyIs(c, "picture-by-picture@android~anon", 100, "llaa");
+  copyIs(c, "autoplay~anon", 100, "llaa");
+  const polled = PROVEN_MS / 2000 + 3; // (proven on a read of the poll before; its first new segment the poll after)
+  const outs = await polls(c, 100, polled, () => "llla", (i) => copyIs(c, "site@android~anon", 100 + i, "llll"));
+  const first = outs.findIndex((out) => out.includes("/site-android~anon/"));
+  assert.ok(first > 0, "a copy plays once proven: " + c.lines.join("\n"));
+  for (const out of outs.slice(0, first)) assert.ok(out.includes("/ads/") && out.includes("twitch-stitched-ad"), "the ad before");
+  const playing = outs[first];
+  assert.ok(!playing.includes("twitch-stitched-ad"), "the ad's markers gone with it");
+  assert.match(playing, /CLASS="twitch-stream-source",START-DATE="[^"]+",X-TV-TWITCH-STREAM-SOURCE="live"/,
+    "its first segment marked as the stream back: Twitch's player ends its ad");
+  assert.deepStrictEqual(c.notices.slice(-1), ["blocking 1080p"]);
+  assert.ok(c.lines.some((line) => /^Copy site@android~anon of somechannel free of the ad \d+ s into the break/.test(line)));
+  // the break ends: counted as blocked, Twitch's player paused and played so its sound is in step
+  let restarts = 0;
+  c.blocker.restart = () => { restarts += 1; };
+  await polls(c, 100 + polled, 3, () => "llll");
+  assert.strictEqual(c.status().breaks, 1);
+  assert.strictEqual(restarts, 1);
 });
 
-test("an ad that played starts Twitch's player again when its break is over, and its cover goes with it", async () => {
+test("a copy that gets the ad within PROVEN_MS is never used", async () => {
+  const c = await watching();
+  await warm(c);
+  for (const type of COPY_TYPES) copyIs(c, type, 100, "llll");
+  // (as in the user's logs: clean for a few seconds into the break, then the ad as well)
+  const outs = await polls(c, 100, 10, () => "llla", (i) => {
+    for (const type of COPY_TYPES) copyIs(c, type, 100 + i, i < 3 ? "llll" : "llla");
+  });
+  assert.ok(outs.every((out) => !out.includes("anon")), "the ad, covered, all along");
+  assert.ok(c.lines.some((line) => /^Copy site@android~anon of somechannel has the ad as well, \d+ s into the break/.test(line)));
+  assert.match(c.status().problem, /Twitch's copies of the stream have the ad as well/);
+  await polls(c, 110, 2, () => "llll");
+  assert.strictEqual(c.status().breaks, 0, "not counted as blocked");
+  assert.strictEqual(c.status().activity, MorAdblock.LAST_COVERED, "said in the past once it's over");
+});
+
+test("a copy playing that gets the ad hands the player the ad numbered on, its markers kept", async () => {
+  const c = await watching();
+  await warm(c);
+  for (const type of COPY_TYPES) copyIs(c, type, 100, "llll");
+  const outs = await polls(c, 100, 12, () => "llla", (i) => {
+    copyIs(c, "site@android~anon", 100 + i, i < 9 ? "llll" : "llla");
+    copyIs(c, "picture-by-picture@android~anon", 100 + i, "llla");
+    copyIs(c, "autoplay~anon", 100 + i, "llla");
+  });
+  const used = outs.findIndex((out) => out.includes("/site-android~anon/"));
+  assert.ok(used > 0 && used < 9);
+  const back = outs.findIndex((out) => out.includes('X-TV-TWITCH-STREAM-SOURCE="live"'));
+  assert.ok(back >= used, "the player was told the stream is back on the copy");
+  const again = outs.findIndex((out, i) => i > used && out.includes("/ads/"));
+  assert.ok(again > used, "the ad goes to the player again");
+  assert.match(outs[again], /ID="stitched-ad-1-mor-again-\d+",CLASS="twitch-stitched-ad"/, "announced again under a new id");
+  assert.ok(!outs.slice(again).some((out) => out.includes('X-TV-TWITCH-STREAM-SOURCE="live"')), "no stream-back on the ad");
+  assert.strictEqual(outs.slice(again).join("").split('ID="stitched-ad-1"').length - 1, 1, "its markers go once");
+  const after = outs[outs.length - 1];
+  assert.ok(after.includes("/ads/"));
+  assert.ok(newest(after) > newest(outs[used]), "numbers go on");
+  assert.ok(c.lines.some((line) => line.startsWith("The copy got the ad as well")));
+});
+
+test("a copy that can't be read twice is asked for afresh", async () => {
+  const c = await watching();
+  const session = await warm(c);
+  const before = c.http.count("POST");
+  await polls(c, 100, 1, () => "llll"); // (no answer set for the copies' playlists: their reads fail)
+  c.now += WARM_READ_MS;
+  await polls(c, 101, 1, () => "llll");
+  assert.ok([...session.copies.values()].every((copy) => copy.master == null), "given up after two failed reads");
+  assert.ok(c.lines.some((line) => /^Copy autoplay~anon of somechannel couldn't be read 2 times: asking for it afresh/.test(line)));
+  c.now += MorAdblock.COPY_WAIT_MS + 30000;
+  await polls(c, 102, 1, () => "llll");
+  await pause(0);
+  assert.strictEqual(c.http.count("POST"), before + COPY_TYPES.length, "asked for again");
+});
+
+test("a break ends after two polls without an ad ahead; a quality left mid-break doesn't hold it open", async () => {
+  const c = await watching();
+  await polls(c, 100, 2, () => "llla");
+  await c.poll(NATIVE_720, media("m", 102, "llla", true)); // (the player switches quality and leaves it)
+  c.now += 7000;
+  await polls(c, 106, 2, () => "llll");
+  assert.ok(c.lines.some((line) => line === "Ad break over on somechannel"));
+  assert.strictEqual(c.status().activity, MorAdblock.LAST_COVERED, "its ad played, covered");
+});
+
+test("a break whose ad played covered ends without pausing Twitch's player", async () => {
   const c = await watching();
   let restarts = 0;
   c.blocker.restart = () => { restarts += 1; };
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
-  await c.poll(NATIVE_1080, media("n", 0, "aaa", true)); // a pre-roll: it plays, covered
-  assert.ok(c.status().cover);
-  c.now += 30000;
-  await c.poll(NATIVE_1080, media("n", 15, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 16, "llll", false));
-  assert.strictEqual(restarts, 1, "so its sound is in step");
-  assert.strictEqual(c.status().cover, null, "it starts live, past the ad");
+  await polls(c, 100, 3, () => "llla");
+  await polls(c, 103, 3, () => "llll");
+  assert.strictEqual(restarts, 0);
 });
 
-test("once this break's ad played on one quality, a quality switched to mid-break isn't held back: it plays on covered", async () => {
+test("another player's ad goes as Twitch sent it, with no banner and no break", async () => {
   const c = await watching();
-  for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
   await c.poll(NATIVE_1080, media("n", 100, "llll", false));
-  await c.poll(NATIVE_1080, media("n", 102, "llaa", true)); // nothing ad-free: the ad plays, covered
-  assert.ok(c.status().cover && !c.status().cover.held);
-  c.http.delays.set("PlaybackAccessToken", 3000); // (a search on its way for the other quality)
-  c.now += 5000;
-  const other = await c.poll(NATIVE_720, media("m", 104, "aaaa", true));
-  assert.ok(other.includes("/ads/"), "not held back, though a search runs: the ad plays on");
-  assert.ok(c.status().cover && !c.status().cover.held, "still covered");
+  c.now += 400;
+  const other = "https://euc11.playlist.ttvnw.net/v1/playlist/other.m3u8";
+  const text = media("o", 300, "llaa", true);
+  assert.strictEqual(await c.poll(other, text), text);
+  assert.strictEqual(c.status().banner, null);
+  assert.strictEqual(c.status().activity, MorAdblock.WATCHING);
+  assert.ok(!(await c.poll(NATIVE_1080, media("n", 101, "llll", false))).includes("/o/"), "never mixed in");
+});
+
+test("a stream moved to another playlist server is followed, its break too", async () => {
+  const c = await watching();
+  await c.poll(NATIVE_1080, media("n", 100, "llll", false));
+  const moved = "https://video-weaver.other.hls.ttvnw.net/v1/playlist/moved.m3u8";
+  assert.ok(c.blocker.shouldInspect(moved));
+  c.now += 3000;
+  await c.poll(moved, media("n", 102, "llla", true));
+  assert.ok(c.knows(moved));
+  assert.strictEqual(c.blocker.sessionsByVariant.get(moved), c.blocker.sessionsByVariant.get(NATIVE_1080));
+  assert.ok(c.lines.some((line) => line.startsWith("Ad break on somechannel")));
+});
+
+test("a report's snapshot is plain data saying how each stream and its copies stand", async () => {
+  const c = await watching();
+  await warm(c);
+  for (const type of COPY_TYPES) copyIs(c, type, 100, "llll");
+  await polls(c, 100, 2, () => "llla");
+  const snap = c.blocker.snapshot();
+  assert.doesNotThrow(() => JSON.stringify(snap), "plain data");
+  const stream = snap.sessions.find((s) => s.channel === "somechannel");
+  assert.strictEqual(stream.copies.length, COPY_TYPES.length);
+  assert.ok(stream.copies.every((copy) => copy.master && copy.reads[0].cleanForMs >= 0));
+  assert.ok(stream.breakAgoMs >= 0);
+});
+
+test("the stream-back tag is a DATERANGE Twitch's player reads as the stream being back", () => {
+  const tag = MorAdblock.streamBackTag(Date.parse("2026-12-12T10:00:00Z"));
+  assert.match(tag, /^#EXT-X-DATERANGE:ID="mor-stream-back-\d+",CLASS="twitch-stream-source",START-DATE="2026-12-12T10:00:00.000Z",X-TV-TWITCH-STREAM-SOURCE="live"$/);
+  assert.notStrictEqual(MorAdblock.streamBackTag(0), MorAdblock.streamBackTag(0), "each one its own ID");
+});
+
+test("a stream whose player hadn't played when the copies were due has them asked at its next poll, not before", async () => {
+  const c = await watching();
+  c.blocker.prewarm = true;
+  const session = c.blocker.sessionsByVariant.get(NATIVE_1080);
+  await c.poll(NATIVE_1080, media("n", 100, "llll", false)); // (at once: flicking through channels asks nothing)
+  assert.strictEqual(session.copies.size, 0);
+  c.now += 5000; // (a tab opened in the background: its player polls once it's shown)
+  await c.poll(NATIVE_1080, media("n", 101, "llll", false));
+  assert.deepStrictEqual([...session.copies.keys()].sort(), [...COPY_TYPES].sort());
+  assert.ok(c.lines.some((line) => line.startsWith("Asking for copies of somechannel: ")));
+});
+
+test("a copy reached by a quality change in the break still tells the player the stream is back", async () => {
+  const c = await watching();
+  const session = await warm(c);
+  const both = (first, kinds) => {
+    for (const type of COPY_TYPES) {
+      copyIs(c, type, first, kinds);
+      c.http.getResponses.set(slug(type) + "-720.m3u8", media(slug(type), first, kinds, kinds.includes("a")));
+    }
+  };
+  both(100, "llll");
+  await c.poll(NATIVE_720, media("m", 100, "llll", false)); // (720p played before: its copies are read)
+  await pause(0);
+  c.now += 2000;
+  await c.poll(NATIVE_1080, media("n", 101, "llla", true)); // the ad goes to the player on 1080p
+  await pause(0);
+  both(102, "llll");
+  c.now += 2000;
+  for (const copy of session.copies.values()) for (const read of copy.reads.values()) read.cleanSince = c.now - 30000;
+  session.breakStartedAt = c.now - 20000;
+  await c.poll(NATIVE_720, media("m", 102, "llla", true)); // Auto moves the player to 720p
+  await pause(0);
+  both(104, "llll");
+  c.now += 2000;
+  const out = await c.poll(NATIVE_720, media("m", 103, "llla", true)); // (the copy's newer pieces come in)
+  assert.ok(out.includes("/site-android~anon/"), out);
+  assert.ok(out.includes('X-TV-TWITCH-STREAM-SOURCE="live"'), "its ad state, from 1080p, ends");
+});
+
+test("an ad announced again: the playlist's newest ad markers under new ids, dated at the moment given", () => {
+  const text = media("n", 100, "llla", true)
+    + '#EXT-X-DATERANGE:ID="source-1",CLASS="twitch-stream-source",START-DATE="2026-10-28T12:00:00.000Z",X-TV-TWITCH-STREAM-SOURCE="Amazon|123"\n';
+  const again = MorAdblock.adAgainTags(text, Date.parse("2026-10-28T12:03:20Z"));
+  const [ad, source] = again.split("\n");
+  assert.match(ad, /^#EXT-X-DATERANGE:ID="stitched-ad-1-mor-again-\d+",CLASS="twitch-stitched-ad",START-DATE="2026-10-28T12:03:20.000Z",DURATION=30/);
+  assert.match(source, /ID="source-1-mor-again-\d+",CLASS="twitch-stream-source",START-DATE="2026-10-28T12:03:20.000Z",X-TV-TWITCH-STREAM-SOURCE="Amazon\|123"/);
+  assert.strictEqual(MorAdblock.adAgainTags(media("n", 100, "llll", false), 0), null, "no ad marker: nothing");
+  const left = MorAdblock.adAgainTags(text.replace('DURATION=30', 'DURATION=30,X-TV-TWITCH-AD-POD-FILLED-DURATION="62"'), 0, 20.4);
+  assert.match(left, /X-TV-TWITCH-AD-POD-FILLED-DURATION="42"/, "what's left of the break");
+  assert.strictEqual(MorAdblock.withTagsAtFirstSegment("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:2,live\nx.ts\n", "#T"),
+    "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n#T\n#EXTINF:2,live\nx.ts\n");
+});
+
+test("a page that can't follow Twitch's player says so in the hub until a cover works", () => {
+  const c = tab();
+  c.blocker.report("cover", "no player of Twitch's in its page");
+  assert.match(c.status().problem, /^Ads not covered \| Twitch's player couldn't be followed on this page.*: no player of Twitch's in its page$/);
+  c.now += 10 * 60000;
+  assert.ok(c.status().problem, "it lasts while its cause does");
+  c.blocker.coverWorks();
+  assert.strictEqual(c.status().problem, null);
+});
+
+test("while a copy may still take over, the hub says the ad is covered, not that something failed", async () => {
+  const c = await watching();
+  await warm(c);
+  for (const type of COPY_TYPES) copyIs(c, type, 100, "llll");
+  await polls(c, 100, 3, () => "llla", (i) => { for (const type of COPY_TYPES) copyIs(c, type, 100 + i, "llll"); });
+  const status = c.status();
+  assert.strictEqual(status.problem, null, "a copy being proven is no problem");
+  assert.strictEqual(status.activity, MorAdblock.AD_PLAYED);
+  assert.strictEqual(status.covering, true);
+});
+
+test("a covered ad the player restarted away from: the hub stops saying it covers, and the break ends", async () => {
+  const c = await watching();
+  await polls(c, 100, 2, () => "llla");
+  assert.strictEqual(c.status().covering, true);
+  // (the player reloads at once: the same stream's list of qualities, new playlists without the ad)
+  await c.poll(MASTER_URL, Playlists.master("https://weaver.example/again-1080.m3u8", "https://weaver.example/again-720.m3u8"));
+  for (let i = 0; i < 4; i++) {
+    c.now += 2000;
+    await c.poll("https://weaver.example/again-1080.m3u8", media("r", 110 + i, "llll", false));
+  }
+  assert.strictEqual(c.status().covering, false, "nothing covered now");
+  assert.ok(c.lines.some((line) => line === "Ad break over on somechannel (the player started the stream again)"));
+  assert.strictEqual(c.status().activity, MorAdblock.LAST_COVERED);
+});
+
+test("once said in a break, the red 'No ad-free copy' stays while copies are proven, until a copy plays", async () => {
+  const c = await watching();
+  await polls(c, 100, 1, () => "llla"); // (no copies at all: said)
+  assert.match(c.status().problem, /^No ad-free copy/);
+  await warm(c);
+  for (const type of COPY_TYPES) copyIs(c, type, 101, "llll");
+  await polls(c, 101, 2, () => "llla", (i) => { for (const type of COPY_TYPES) copyIs(c, type, 101 + i, "llll"); });
+  assert.match(c.status().problem, /^No ad-free copy/, "not taken back while a copy is still being proven");
+});
+
+test("a covered ad on a stream no longer asked for says the break was left", async () => {
+  const c = await watching();
+  await polls(c, 100, 2, () => "llla");
+  c.now += 16000;
+  assert.strictEqual(c.status().activity, MorAdblock.BREAK_LEFT);
+});
+
+test("an ad announced again in one break isn't carried into the next", () => {
+  const session = new MorAdblock.Session("somechannel", MASTER_URL, [], 0);
+  Object.assign(session, { markedBack: true, backAt: 5, againTags: "#EXT-X-DATERANGE:ID=\"a-mor-again-1\"" });
+  session.resetAfterBreak(null, 1000);
+  assert.strictEqual(session.againTags, null);
+  assert.strictEqual(session.backAt, null);
+  assert.strictEqual(session.markedBack, false);
 });

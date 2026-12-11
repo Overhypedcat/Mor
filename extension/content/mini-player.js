@@ -1,6 +1,6 @@
 // What Twitch puts above the chat around an ad: its small "picture-by-picture" player, which it opens during an ad
-// break (the ad in the big player, the stream in the small one; with the ad blocker on the big player plays the
-// stream, so the small one would only show the ad), and its own video ad there (OUTSTREAM_MIRROR_PBYP_VIDEO in
+// break (the ad in the big player, the stream in the small one, without sound; while the big player is covered,
+// the user chose a covered break over a silent stream beside it, 2026-12-12), and its own video ad there (OUTSTREAM_MIRROR_PBYP_VIDEO in
 // Twitch's code, now and then: an outside advertiser's clip with its footer, in a box with no class of its own, told
 // by its height's transition, "max-height 0.5s ease-out 0.5s"). content/mini-player.css hides them, while
 // the page's root carries data-mor-adblock (set here from the ad blocker's switch); a video in it is muted, as a

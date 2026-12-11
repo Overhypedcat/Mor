@@ -92,41 +92,6 @@ const MorHls = (() => {
     return false;
   }
 
-  // A segment's length in ms (its EXTINF), or 0.
-  function segmentMs(segment) {
-    const extinf = segment.tags.find((t) => t.startsWith("#EXTINF:"));
-    const seconds = extinf ? parseFloat(extinf.slice("#EXTINF:".length)) : NaN;
-    return Number.isFinite(seconds) ? Math.round(seconds * 1000) : 0;
-  }
-
-  // Where a playlist's stitched ads end, and where its newest segment ends, both as stream (program date) times in
-  // ms; UNKNOWN_TIME where it can't be told. The ads' end (end) is the latest of what the ads' own DATERANGEs
-  // announce and the end of the last ad segment listed (adEnd). A break of several ads: its first ad's DATERANGE
-  // (X-TV-TWITCH-AD-POD-POSITION="0") gives the whole break's length (X-TV-TWITCH-AD-POD-FILLED-DURATION, seconds);
-  // every ad's gives its own (DURATION).
-  function adTimes(playlist, text) {
-    let end = UNKNOWN_TIME;
-    for (const line of lines(text)) {
-      if (!line.startsWith("#EXT-X-DATERANGE") || !line.includes("stitched-ad")) continue;
-      const start = /START-DATE="([^"]+)"/.exec(line);
-      const at = start ? parseTime(start[1]) : UNKNOWN_TIME;
-      if (at === UNKNOWN_TIME) continue;
-      const length = /[,:]DURATION=([0-9.]+)/.exec(line);
-      if (length) end = Math.max(end, at + Math.round(parseFloat(length[1]) * 1000));
-      const pod = /X-TV-TWITCH-AD-POD-FILLED-DURATION="([0-9.]+)"/.exec(line);
-      if (pod && /X-TV-TWITCH-AD-POD-POSITION="0"/.test(line)) end = Math.max(end, at + Math.round(parseFloat(pod[1]) * 1000));
-    }
-    let newest = UNKNOWN_TIME;
-    let adEnd = UNKNOWN_TIME;
-    for (const segment of playlist.segments) {
-      if (segment.programDateTime === UNKNOWN_TIME) continue;
-      const segmentEnd = segment.programDateTime + segmentMs(segment);
-      newest = Math.max(newest, segmentEnd);
-      if (segment.ad) adEnd = Math.max(adEnd, segmentEnd);
-    }
-    return { end: Math.max(end, adEnd), newest, adEnd };
-  }
-
   // Twitch's trigger marker: every stream carries it, it isn't an ad.
   function isTriggerLine(line) {
     return line.includes('CLASS="twitch-trigger"') && !hasStitchedAdTags(line) && !line.includes("twitch-maf-ad");
@@ -428,6 +393,9 @@ const MorHls = (() => {
       this.sequenceByUri = new Map();
       this.discontinuities = new Set();
       this.seenAdUris = new Set();
+      this.extraTags = new Map(); // number -> tag lines put before that segment (process: firstTag, carried ad markers)
+      this.pendingTags = []; // ...waiting for the next new segment
+      this.carriedTags = new Set(); // ad marker lines already carried to a later segment (each goes once)
       this.rewriting = false;
       this.nextSequence = null;
       this.lastProgramDateTime = UNKNOWN_TIME;
@@ -476,6 +444,8 @@ const MorHls = (() => {
         this.discontinuityOffset = this.discontinuitySequenceAt(playlist.mediaSequence + this.sequenceOffset)
           - playlist.discontinuitySequence;
         this.rewriting = false;
+        this.pendingTags = [];
+        this.carriedTags.clear();
         this.laggingSource = null; // (a lagging source's clock is this break's)
         this.laggingClock = UNKNOWN_TIME;
         this.handBackWaits = 0;
@@ -520,11 +490,23 @@ const MorHls = (() => {
     }
 
     // source: NATIVE for Twitch's own playlist, else a name for the ad-free one it came from.
-    // keepAds: the ad's segments stay (nothing ad-free to play in their place; a player given no segments at all
-    // asks without end and gives the stream up): Twitch's playlist as it is, or, mid-stitch, with the ad's
-    // segments numbered on like the rest.
-    process(playlist, text, source, keepAds = false) {
+    // keepAds: the ad's segments stay, their markers too (nothing ad-free to play in their place: Twitch's player
+    // plays the ad and knows it does): Twitch's playlist as it is, or, mid-stitch, with the ad's segments numbered on
+    // like the rest.
+    // firstTag: a tag line put before the next new segment served (this poll's or, with none new, a later one's),
+    // kept with it while it's served.
+    // Takes back tags still waiting for a new segment that match (a "stream is back" marker meant for a copy's first
+    // segment, when the ad goes to the player again instead).
+    // -> how many were taken back.
+    dropPending(match) {
+      const before = this.pendingTags.length;
+      this.pendingTags = this.pendingTags.filter((tag) => !match(tag));
+      return before - this.pendingTags.length;
+    }
+
+    process(playlist, text, source, keepAds = false, firstTag = null) {
       if (this.nextSequence === null) this.start(playlist);
+      if (firstTag != null) this.pendingTags.push(firstTag);
       const adSegments = hasAdSegments(playlist);
       if (!this.rewriting && source === NATIVE && (!adSegments || keepAds)) {
         return this.passThrough(playlist, text, adSegments);
@@ -555,9 +537,25 @@ const MorHls = (() => {
             && segment.programDateTime <= seen;
           // After MAX_EMPTY_POLLS a lagging source gets its newest segment through, not its whole window
           // (played already, at other numbers).
-          if (behind && (this.emptyPolls < MAX_EMPTY_POLLS || i < count - 1)) continue;
+          if (behind && (this.emptyPolls < MAX_EMPTY_POLLS || i < count - 1)) {
+            // (an ad's markers on a segment left out go with the next one served: Twitch's player knows its ad by
+            // them alone)
+            if (keepAds) {
+              for (const tag of segment.tags) {
+                if (!isAdTagLine(tag) || this.carriedTags.has(tag)) continue;
+                if (this.carriedTags.size >= MAX_REMEMBERED_SEGMENTS) this.carriedTags.clear();
+                this.carriedTags.add(tag);
+                this.pendingTags.push(tag);
+              }
+            }
+            continue;
+          }
           sequence = this.nextSequence++;
           this.sequenceByUri.set(segment.uri, sequence);
+          if (this.pendingTags.length > 0) {
+            this.extraTags.set(sequence, this.pendingTags.join("\n"));
+            this.pendingTags = [];
+          }
           // (let through from behind: a jump in the picture)
           if (segment.discontinuity || this.pendingDiscontinuity || sourceChanged || behind) {
             this.discontinuities.add(sequence);
@@ -597,14 +595,8 @@ const MorHls = (() => {
       // announced to start after its newest segment; otherwise they stay (without them the player only learns of
       // new segments from the next playlist, and one slow playlist empties its buffer: a stall).
       const keepPrefetch = !adSegments && reachedLastSegment && !breakAhead(text, newestTime(playlist));
-      this.lastOutput = this.render(playlist, window, windowSequences, keepPrefetch);
+      this.lastOutput = this.render(playlist, window, windowSequences, keepPrefetch, keepAds);
       return this.lastOutput;
-    }
-
-    // Whether an ad in playlist can be held back now without the player being left with nothing to play: it
-    // has had a playlist from here before (which is served again), or this one has segments besides the ad's.
-    canHoldBack(playlist) {
-      return this.lastOutput !== null || playlist.segments.some((s) => !s.ad);
     }
 
     // A quality's first playlist: numbered as the stream's other qualities are now.
@@ -643,6 +635,7 @@ const MorHls = (() => {
     forgetOldSegments() {
       const oldest = this.nextSequence - MAX_REMEMBERED_SEGMENTS;
       for (const [uri, number] of this.sequenceByUri) if (number < oldest) this.sequenceByUri.delete(uri);
+      for (const number of this.extraTags.keys()) if (number < oldest) this.extraTags.delete(number);
       if (oldest > this.discontinuityBaseSequence) {
         this.discontinuityBase = this.discontinuitySequenceAt(oldest);
         this.discontinuityBaseSequence = oldest;
@@ -663,10 +656,11 @@ const MorHls = (() => {
       return this.discontinuityBase + between;
     }
 
-    render(playlist, window, sequences, keepPrefetch) {
+    // keepAdTags: the ad's markers stay with its segments (Twitch's player plays the ad).
+    render(playlist, window, sequences, keepPrefetch, keepAdTags = false) {
       let out = "";
       for (const line of playlist.header) {
-        if (isAdTagLine(line)) continue;
+        if (isAdTagLine(line) && !keepAdTags) continue;
         out += line + "\n";
       }
       const firstSequence = sequences.length === 0 ? this.nextSequence : sequences[0];
@@ -677,6 +671,7 @@ const MorHls = (() => {
       for (let i = 0; i < window.length; i++) {
         const segment = window[i];
         if (this.discontinuities.has(sequences[i])) out += "#EXT-X-DISCONTINUITY\n";
+        if (this.extraTags.has(sequences[i])) out += this.extraTags.get(sequences[i]) + "\n";
         // The init segment comes before the first segment that uses it, and again when a switch to another
         // source brings a different one.
         if (segment.map != null && segment.map !== map) {
@@ -685,7 +680,7 @@ const MorHls = (() => {
         }
         for (const tag of segment.tags) {
           if (tag.startsWith("#EXT-X-DISCONTINUITY") || tag.startsWith("#EXT-X-PART:")) continue;
-          if (isAdTagLine(tag)) continue;
+          if (isAdTagLine(tag) && !keepAdTags) continue;
           out += tag + "\n";
         }
         out += segment.uri + "\n";
@@ -700,22 +695,40 @@ const MorHls = (() => {
   }
 
   // Turns the newest segments of a live media playlist into a stitched ad, the way Twitch marks one: a stitched-ad
-  // DATERANGE and segments that aren't titled "live". Only for trying the ad blocker out on a stream without ads.
-  const FAKE_AD_MARKER = '#EXT-X-DATERANGE:ID="stitched-ad-test",CLASS="twitch-stitched-ad",'
-    + 'START-DATE="2026-01-01T00:00:00.000Z",DURATION=30,X-TV-TWITCH-AD-POD-LENGTH="1"';
+  // DATERANGE and an ad source DATERANGE dated at the first ad segment (Twitch's player takes the markers in date
+  // order: one dated before the stream's own "live" source marker would be ended by it at once), and segments that
+  // aren't titled "live". Only for trying the ad blocker out on a stream without ads.
+  const FAKE_AD_ID = "stitched-ad-test";
 
   function fakeAd(text, count) {
     const all = lines(text);
     const live = all.filter((line) => line.startsWith("#EXTINF") && line.includes(",live")).length;
     if (live === 0 || count <= 0) return text;
     const firstConverted = live - Math.min(count, live);
+    // the first ad segment's date: its PROGRAM-DATE-TIME, else now
+    let date = null;
+    let pending = null;
+    let seen = 0;
+    for (const line of all) {
+      if (line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) pending = line.slice("#EXT-X-PROGRAM-DATE-TIME:".length).trim();
+      if (line.startsWith("#EXTINF") && line.includes(",live")) {
+        if (seen++ === firstConverted) { date = pending; break; }
+        pending = null;
+      }
+    }
+    const start = date && !Number.isNaN(Date.parse(date)) ? new Date(Date.parse(date)).toISOString() : new Date().toISOString();
+    const markers = `#EXT-X-DATERANGE:ID="${FAKE_AD_ID}",CLASS="twitch-stitched-ad",START-DATE="${start}",DURATION=30,`
+      + 'X-TV-TWITCH-AD-POD-LENGTH="1",X-TV-TWITCH-AD-POD-POSITION="0",X-TV-TWITCH-AD-POD-FILLED-DURATION="30",'
+      + 'X-TV-TWITCH-AD-ROLL-TYPE="MIDROLL"\n'
+      + `#EXT-X-DATERANGE:ID="source-test",CLASS="twitch-stream-source",START-DATE="${start}",END-ON-NEXT=YES,`
+      + 'X-TV-TWITCH-STREAM-SOURCE="Amazon|test-ad"';
     let out = "";
     let markerAdded = false;
-    let seen = 0;
+    seen = 0;
     for (let line of all) {
       const segmentTag = line.startsWith("#EXTINF") || line.startsWith("#EXT-X-PROGRAM-DATE-TIME");
       if (!markerAdded && segmentTag) {
-        out += FAKE_AD_MARKER + "\n";
+        out += markers + "\n";
         markerAdded = true;
       }
       if (line.startsWith("#EXTINF") && line.includes(",live")) {
@@ -729,7 +742,7 @@ const MorHls = (() => {
   return { UNKNOWN_TIME, NATIVE, HAND_BACK_MAX_WAITS, MAX_REMEMBERED_SEGMENTS, lines, attributes, urlKey, resolve,
     hasAdTags, hasStitchedAdTags, breakAhead, isTriggerLine, isAdTagLine, isPrefetchTag, isTrailerTag, withoutAdTags,
     suspiciousMarkers, hasAdWord, isAdSegmentUrl, isPlaceholderUrl, parseTime, parseMedia, hasAdSegments, hasAds,
-    parseMaster, variantByUrl, closestVariant, shifted, newestTime, Stitcher, fakeAd, FAKE_AD_MARKER, adTimes };
+    parseMaster, variantByUrl, closestVariant, shifted, newestTime, Stitcher, fakeAd, FAKE_AD_ID };
 })();
 
 if (typeof module !== "undefined") module.exports = MorHls;

@@ -1,6 +1,6 @@
-// The ad blocker's banner: a few words at the top left of the player ("Waiting for ad-free feed") while the picture
-// waits for an ad-free copy; and its cover: black over the whole player, with the time left in the middle, while
-// an ad no copy could replace plays. Both lie over the player without taking clicks; while the cover is on, the
+// The ad blocker's banner: a few words at the top left of the player ("Blocking ads (720p)") while a copy of the
+// stream plays in an ad's place; and its cover: black over the whole player, with the time left in the middle, while
+// Twitch's player plays an ad. Both lie over the player without taking clicks; while the cover is on, the
 // page script keeps every click, scroll and player hotkey on the player from reaching the page (user, 2026-12-09:
 // "its a cover", nothing under it works: not the ad's link, not Twitch's controls). Its size follows the player's.
 "use strict";
@@ -66,24 +66,26 @@ const AdBanner = (() => {
     return ads && ads.banner && now < ads.until ? ads.banner : null;
   }
 
-  // Why the player is black, under the time: Twitch puts its ads into the stream itself, and the cover says what
-  // Mor did about this one (held: the stream waits on it cut out; else it plays under the black, its sound off).
-  const WHY_HELD = "Twitch put an ad into the stream here. Mor cut it out, but Twitch has no ad-free copy of the "
-    + "stream to show in its place right now, so the stream waits until the ad is over.";
-  const WHY_PLAYED = "Twitch put an ad into the stream here, and has no ad-free copy of the stream to show in its "
-    + "place right now. Mor hides the ad and mutes it until it is over.";
+  // Why the player is black, under the time: Twitch put an ad into the stream, its player plays it, and Mor covers it.
+  const WHY = "Twitch put an ad into the stream here. Mor hides it and turns its sound off until Twitch's player has "
+    + "played it, or until a copy of the stream that has stayed free of the ad long enough can play in its place.";
 
-  function coverWhy(held) {
-    return held ? WHY_HELD : WHY_PLAYED;
+  function coverWhy() {
+    return WHY;
   }
 
-  // The cover's words: "Ad ends in 0:32", or, with its end not given, that it waits for it.
-  // held: the stream waits on the ad; past its count it waits only for Twitch to send the stream again.
-  function coverText(left, held = false) {
-    if (held && left != null && left <= 0) return "Ad over, waiting for the stream";
-    if (left == null) return held ? "Waiting for the ad to end" : "Ad playing, waiting for it to end";
-    const seconds = Math.max(1, Math.ceil(left / 1000));
-    return `Ad ends in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  // The cover's words: "Ad ends in 0:32" (left: ms) while the ad plays; with the player standing still, which way
+  // (state: "paused" by the viewer, "stalled": Twitch's player loading or stuck on the ad), as the count stands with
+  // it; "Ad ending" when the count has run out before Twitch's player said the ad is over; and, with the break's
+  // length not given, that it plays.
+  function coverText(left, state = "playing") {
+    if (left == null) return state === "paused" ? "Ad paused" : "Ad playing, waiting for it to end";
+    const seconds = Math.ceil(left / 1000);
+    if (seconds <= 0) return "Ad ending";
+    const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    if (state === "paused") return `Ad paused, ${clock} left`;
+    if (state === "stalled") return `Ad loading, ${clock} left`;
+    return `Ad ends in ${clock}`;
   }
 
   // The seconds of the ad break left as Twitch's player counts them on its own ad label

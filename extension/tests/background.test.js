@@ -555,18 +555,40 @@ async function watching(saved = {}) {
   m.fetch = async (url, init) => {
     m.fetched.push(`${init.method} ${url}`);
     const answer = (text, status = 200) => ({ status, text: async () => text });
-    if (init.method === "POST" && init.body.includes('"playerType":"site","platform":"web"')) {
+    if (init.method === "POST" && init.body.includes('"playerType":"site"')) {
       m.tokenHeaders.push(init.headers);
       return answer(JSON.stringify({ data: { streamPlaybackAccessToken: { value: "v", signature: "sig-site" } } }));
     }
     if (url.includes("sig=sig-site")) return answer(Playlists.master(OTHER_1080));
-    if (url === OTHER_1080) return answer(Playlists.media("site", 101, "llll", false));
+    if (url === OTHER_1080) return answer(Playlists.media("site", m.copyAt || 101, "llll", false));
     return answer("no", 403);
   };
   m.tokenHeaders = [];
   m.usher(1, "someone");
   await finish(m.filters.at(-1), Playlists.master(OWN_1080));
   return { m, port };
+}
+
+// An ad break in tab 1's stream (at playlist address own) answered with a copy: the ad first goes to the player
+// (covered), the copies are asked for and read, and once one has been free of the ad long enough (moved back in time
+// here) it plays in the ad's place. -> that poll's playlist
+async function copyPlaying(m, own = OWN_1080) {
+  await finish(m.playlist(1, own), Playlists.media("n", 100, "llll", false));
+  await finish(m.playlist(1, own), Playlists.media("n", 102, "llla", true));
+  await vm.runInContext(`(async () => {
+    const b = blockers.get(1);
+    const s = [...new Set(b.sessionsByVariant.values())].find((x) => !x.standalone);
+    for (const t of MorAdblock.COPY_TYPES) b.askCopy(s, t, Date.now());
+    await Promise.all([...s.copies.values()].map((c) => c.asking));
+  })()`, m.context);
+  m.copyAt = 105;
+  await finish(m.playlist(1, own), Playlists.media("n", 103, "llla", true));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  vm.runInContext(`for (const s of new Set(blockers.get(1).sessionsByVariant.values())) {
+    if (s.breakStartedAt != null) s.breakStartedAt -= 20000;
+    for (const c of s.copies.values()) for (const r of c.reads.values()) if (r.cleanSince != null) r.cleanSince -= 20000;
+  }`, m.context);
+  return finish(m.playlist(1, own), Playlists.media("n", 104, "llla", true));
 }
 
 // What a stream loading asks of Twitch ahead of its breaks: every other player's token and list of qualities.
@@ -581,24 +603,27 @@ test("the ad blocker: a playlist without ads goes to the player as Twitch sent i
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   assert.strictEqual(state.adblockOn, true); // on from the start
   assert.strictEqual(state.ads.activity, "No ads so far");
-  same(port.sent.filter((x) => x.type === "ads").at(-1), { type: "ads", banner: null, until: 0, cover: null });
+  same(port.sent.filter((x) => x.type === "ads").at(-1), { type: "ads", on: true, banner: null, until: 0 });
 });
 
-test("the ad blocker: an ad stitched into the stream is replaced by the ad-free stream, and the player says so", async () => {
+test("the ad blocker: an ad goes to the player covered until a copy is proven free of it, then the copy plays and the player says so", async () => {
   const { m, port } = await watching();
   await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
-  const served = await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llaa", true));
-  assert.ok(served.includes(Playlists.segment("site", 104)));
-  assert.ok(!served.includes("/ads/") && !served.includes("stitched-ad"));
+  const first = await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llla", true));
+  assert.ok(first.includes("/ads/") && first.includes("stitched-ad"), "the ad, its markers kept: the page covers it");
+  assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).ads.activity, "Ad covered");
+  const served = await copyPlaying(m);
+  assert.ok(served.includes(Playlists.segment("site", 108)), served);
+  assert.ok(!served.includes("stitched-ad") && served.includes('CLASS="twitch-stream-source"'));
   assert.ok(m.fetched.some((x) => x.startsWith("POST https://gql.twitch.tv/gql")));
   assert.ok(m.fetched.includes(`GET ${OTHER_1080}`));
   const told = port.sent.filter((x) => x.type === "ads").at(-1);
   assert.strictEqual(told.banner, "Blocking ads (1080p)");
-  assert.ok(told.until > 0 && told.cover === null);
+  assert.ok(told.until > 0 && told.on === true);
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   assert.strictEqual(state.ads.activity, "Blocking ads (1080p)");
   const log = await m.ask({ type: "adblock-log" });
-  assert.ok(log.some((line) => line.includes("tab 1") && line.includes("Serving site 1920x1080 instead")));
+  assert.ok(log.some((line) => line.includes("tab 1") && line.includes("Playing site@android~anon 1920x1080 in the ad's place")));
 });
 
 test("the ad blocker: no ad-free stream to be had is said in the hub, and the ad plays (covered)", async () => {
@@ -610,7 +635,7 @@ test("the ad blocker: no ad-free stream to be had is said in the hub, and the ad
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   const [short, story] = state.ads.problem.split(" | ");
   assert.strictEqual(short, "No ad-free copy");
-  assert.match(story, /no access token/);
+  assert.match(story, /no copy of the stream could be had from Twitch/);
 });
 
 test("the ad blocker: what isn't a playlist, Mor's own asks and other files are left alone", async () => {
@@ -656,7 +681,7 @@ test("the ad blocker: switched off, nothing is looked at or refused; the switch 
   assert.strictEqual(state.ads, null);
   assert.strictEqual(m.stored.adblock, false);
   same(m.reloaded, [1]);
-  same(port.sent.filter((x) => x.type === "ads").at(-1), { type: "ads", banner: null, until: 0, cover: null }); // its banner goes
+  same(port.sent.filter((x) => x.type === "ads").at(-1), { type: "ads", on: false, banner: null, until: 0 }); // its banner goes
   assert.strictEqual(m.playlist(1, OWN_1080), null);
   same(m.browser.webRequest.onBeforeRequest.listeners[3]({ url: "https://edge.ads.twitch.tv/ads", tabId: 1 }), {});
   const filters = m.filters.length;
@@ -680,7 +705,7 @@ test("the ad blocker: for trying it out, a stream's newest segments can be made 
   m.browser.storage.onChanged.fire({ debugFakeAd: { newValue: 2 } }, "local");
   await finish(m.playlist(1, OWN_1080), Playlists.media("n", 96, "llll", false).replace(/,live/g, ",live"));
   const served = await finish(m.playlist(1, OWN_1080), Playlists.media("n", 98, "llll", false));
-  assert.ok(served.includes(Playlists.segment("site", 104))); // the ad-free stream took over
+  assert.ok(served.includes('ID="stitched-ad-test"') && served.includes(",Amazon|test-ad"), served); // an ad, for the cover
   m.browser.storage.onChanged.fire({ debugFakeAd: {} }, "local");
   assert.ok((await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false))).length > 0);
 });
@@ -725,8 +750,7 @@ test("the ad blocker: switched off outside an ad, other tabs keep playing as the
 
 test("the ad blocker: the same stream's list of qualities asked for again mid-break keeps what the hub says", async () => {
   const { m } = await watching();
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llaa", true));
+  await copyPlaying(m);
   m.usher(1, "someone"); // another ad blocker's ask, or the player's own second one
   await finish(m.filters.at(-1), Playlists.master("https://euc1.playlist.ttvnw.net/v1/playlist/again-1080.m3u8"));
   const state = await m.ask({ type: "hub-state", tabId: 1 });
@@ -790,8 +814,7 @@ test("the ad blocker: its switch is answered only once the stream's page has loa
 
 test("the ad blocker: the hub tells of a stream playing on with no channel page open", async () => {
   const { m } = await watching();
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llaa", true));
+  await copyPlaying(m);
   m.tab(1, null); // Twitch's front page, the stream in the small player
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   assert.strictEqual(state.ads.banner, "Blocking ads (1080p)");
@@ -805,8 +828,7 @@ test("the ad blocker: the hub tells of a stream playing on with no channel page 
 test("the ad blocker: switched off after a blocked break, a tab still on the ad-free stream's numbers starts again", async () => {
   const { m } = await watching();
   m.tab(2, "other");
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llaa", true));
+  await copyPlaying(m);
   await finish(m.playlist(1, OWN_1080), Playlists.media("n", 110, "llll", false));
   await finish(m.playlist(1, OWN_1080), Playlists.media("n", 112, "llll", false)); // two clean: the break is over
   assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).ads.breaks, 1);
@@ -867,12 +889,12 @@ test("the ad blocker and the 1440p unlock together: an ad in the unlocked stream
   m.fetch = async (url, init) => {
     m.fetched.push(`${init.method} ${url}`);
     const answer = (text, status = 200) => ({ status, text: async () => text });
-    if (init.method === "POST" && init.body.includes('"playerType":"site","platform":"web"')) {
+    if (init.method === "POST" && init.body.includes('"playerType":"site"')) {
       m.tokenHeaders.push(init.headers);
       return answer(JSON.stringify({ data: { streamPlaybackAccessToken: { value: "v", signature: "sig-site" } } }));
     }
     if (url.includes("sig=sig-site")) return answer(Playlists.master(OTHER_1080));
-    if (url === OTHER_1080) return answer(Playlists.media("site", 101, "llll", false));
+    if (url === OTHER_1080) return answer(Playlists.media("site", m.copyAt || 101, "llll", false));
     return answer("no", 403);
   };
   // the unlock swaps the tunnel's list of qualities in: 1440p (HEVC) and 1080p, at addresses of the tunnel's own
@@ -890,8 +912,8 @@ test("the ad blocker and the 1440p unlock together: an ad in the unlocked stream
   // the ad blocker knows the stream by the tunnel's addresses, the ones the player asks for
   const clean = Playlists.media("n", 100, "llll", false);
   assert.strictEqual(await finish(m.playlist(1, vpn1440), clean), clean);
-  const out = await finish(m.playlist(1, vpn1440), Playlists.media("n", 102, "llaa", true));
-  assert.ok(out.includes("/site/"), out); // the ad-free copy's video in the ad's place
+  const out = await copyPlaying(m, vpn1440);
+  assert.ok(out.includes("/site/"), out); // the copy's video in the ad's place
   assert.ok(!out.includes("stitched-ad"), out);
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   assert.strictEqual(state.ads.banner, "Blocking ads (1080p)"); // the nearest quality an ordinary viewer gets
@@ -1182,34 +1204,15 @@ test("an old helper's error about adding or removing a VPN server answers it", a
   }
 });
 
-test("the ad blocker's token asks carry the headers of the page's own asks to Twitch", async () => {
+test("the ad blocker's copies are asked for logged out, with a device of their own", async () => {
   const { m } = await watching();
-  m.browser.webRequest.onBeforeSendHeaders.listeners[0]({ tabId: 1, url: "https://gql.twitch.tv/gql",
-    requestHeaders: [{ name: "Client-Version", value: "v7" }, { name: "X-Device-Id", value: "pagedevice" },
-      { name: "Cookie", value: "secret" }] });
-  // Mor's own asks are not read
-  m.browser.webRequest.onBeforeSendHeaders.listeners[0]({ tabId: -1, url: "https://gql.twitch.tv/gql",
-    requestHeaders: [{ name: "Client-Version", value: "mine" }] });
-  // after logging out: the page's next ask carries no login, and neither do Mor's
-  m.browser.webRequest.onBeforeSendHeaders.listeners[0]({ tabId: 1, url: "https://gql.twitch.tv/gql",
-    requestHeaders: [{ name: "Authorization", value: "OAuth old" }, { name: "Client-Version", value: "v6" },
-      { name: "Client-Session-Id", value: "s1" }] });
-  m.browser.webRequest.onBeforeSendHeaders.listeners[0]({ tabId: 1, url: "https://gql.twitch.tv/gql",
-    requestHeaders: [{ name: "Client-Version", value: "v7" }, { name: "X-Device-Id", value: "pagedevice" },
-      { name: "Client-Session-Id", value: "s2" }] });
-  // another extension's ask in the tab (no page session id) changes nothing
-  m.browser.webRequest.onBeforeSendHeaders.listeners[0]({ tabId: 1, url: "https://gql.twitch.tv/gql",
-    requestHeaders: [{ name: "Client-Version", value: "other" }] });
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
   m.tokenHeaders.length = 0;
-  vm.runInContext("for (const s of blockers.get(1).sessionsByVariant.values()) s.backupMasters.clear()", m.context);
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llaa", true));
+  await copyPlaying(m);
   assert.ok(m.tokenHeaders.length > 0);
   for (const headers of m.tokenHeaders) {
-    assert.strictEqual(headers["Client-Version"], "v7");
-    assert.strictEqual(headers["X-Device-Id"], "pagedevice");
-    assert.strictEqual(headers.Cookie, undefined);
     assert.strictEqual(headers.Authorization, undefined);
+    assert.strictEqual(headers["Client-Version"], undefined);
+    assert.match(headers["X-Device-Id"], /^[a-z0-9]{32}$/, "a device of its own");
   }
 });
 
@@ -1232,8 +1235,7 @@ test("a page the switch can't be written into still loads again", async () => {
 
 test("the ad blocker: the hub counts the breaks blocked since Mor was installed, kept across restarts", async () => {
   const { m } = await watching({ breaksBlocked: 41 });
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llaa", true));
+  await copyPlaying(m);
   await finish(m.playlist(1, OWN_1080), Playlists.media("n", 110, "llll", false));
   await finish(m.playlist(1, OWN_1080), Playlists.media("n", 112, "llll", false)); // two clean: the break is over
   assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).ads.breaks, 42);

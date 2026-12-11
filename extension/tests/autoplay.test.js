@@ -113,3 +113,16 @@ test("once the viewer plays again, Twitch's next load on that channel is looked 
   s.loaded(v, 60000, "a"); // Twitch loads its player again, paused
   assert.strictEqual(s.next(v, 60100, true), "play");
 });
+
+test("a pause the page knows is the viewer's another way (under the ad cover) stays, across Twitch's reloads", () => {
+  const s = new Starter();
+  const v = { paused: true, readyState: 4 };
+  s.loaded(v, 0, "a");
+  s.byViewer(v);
+  assert.strictEqual(s.viewerPaused(v), true);
+  assert.strictEqual(s.next(v, 2000, true), null);
+  s.loaded(v, 3000, "a");
+  assert.strictEqual(s.next(v, 5000, true), null, "kept when Twitch loads the same channel again");
+  v.paused = false;
+  assert.strictEqual(s.viewerPaused(v), false);
+});

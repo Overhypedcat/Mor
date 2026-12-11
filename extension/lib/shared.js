@@ -195,7 +195,8 @@ const Mor = (() => {
   // doing in the tab's stream. ads: the tab's blocker's status ({activity, problem, breaks}), or null with no stream
   // seen yet. -> {text, detail, kind ('bad', 'on' while an ad is being blocked, or '')}, or null when it's off.
   // switchError: why the last press of its switch didn't switch it (shown whether it's on or off).
-  const AD_PLAYED = "An ad played"; // (the ad blocker's own words, background/adblock.js)
+  const AD_PLAYED = "Ad covered"; // (the ad blocker's own words, background/adblock.js)
+  const LAST_COVERED = "Last ad break covered";
   function adsText(on, ads, switchError) {
     if (switchError) return { text: "Not switched", detail: switchError, kind: "bad" };
     if (!on) return null;
@@ -207,7 +208,9 @@ const Mor = (() => {
     if (ads.banner) return { text: ads.activity, detail: null, kind: "on" };
     const count = ads.breaks > 0 ? `${ads.breaks} ad break${ads.breaks === 1 ? "" : "s"} blocked` : null;
     // (an ad that played is said first, with the breaks blocked under it)
-    if (ads.activity === AD_PLAYED) return { text: ads.activity, detail: count, kind: "" };
+    if (ads.activity === AD_PLAYED || ads.activity === LAST_COVERED) {
+      return { text: ads.activity, detail: count, kind: ads.activity === AD_PLAYED && ads.covering ? "on" : "" };
+    }
     return { text: count || ads.activity, detail: null, kind: "" };
   }
 

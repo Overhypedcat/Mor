@@ -13,10 +13,10 @@
 > - `## Screens` sketches each page on a frame of `frame` pixels: shapes at `x,y` with size `WxH`, later ones drawn on top, a shape inside another listed under it. The sketch is a reference: build the page responsive, as each shape's text and `note` say.
 > - In a screen, `-> P5` goes to page P5, or opens it if it is a dialog, sheet or pop-up; `=> P7` sends to part P7; `-> close` closes the dialog it is on.
 
-Status: 2.1.6 released, 2026-12-11 (commit 5cde6e5): the cover shows Twitch's own ad count, and only while Twitch's player plays an ad (2.1.5's clock count went up and down; it covered an ad Twitch's player skipped). 2.1.5, 2026-12-11: a covered ad's "Ad ends in" count goes by the clock, second by second (2.1.4's followed the picture and froze while Twitch's player stood still on the ad); past it, a player still standing on the ad stays covered with "Ad over, waiting for the stream", a minute at most. 2.1.4, 2026-12-10: the count no longer jumped up and down in 4 s steps. 2.1.3, 2026-12-10: a break's end pauses and plays Twitch's player instead of restarting it (a restart is a new session, which Twitch gave an ad at once); an ad no copy is free of plays covered and muted instead of the stream standing still (Twitch's player reloaded itself into a longer pre-roll); nothing on a covered player takes a click, scroll or hotkey; a stream Twitch's player leaves paused when it loads is played. 2.1.2, 2026-12-08: an ear whose song removal locked itself out (the song left in one ear) starts its learning over. 2.1.1: an unlocked stream stays 1440p when its player is restarted (7TV's restart button). 2.1.0: the Ear condom (a loudness limiter with a live graph in the hub); Shazam clips 5 s first, then 10 s; the pill counts down to the next clip; the song's name on hover and in the hub while it's removed; the hub counts the ad breaks blocked since install.
+Status: 2.2.0, 2026-12-12: the ad blocker rebuilt. An ad goes to Twitch's player with its markers and is covered black and muted for exactly as long as Twitch's player says it plays one, with Twitch's own count (read from its player's events); a copy of the stream plays in the ad's place only after it has stayed free of the ad for 10 s of the break (copies turned into ads after 4-8 s, and swapping to them threw the player off), with Twitch's "stream is back" marker so its player ends the ad. Copies are asked logged out only. 2.1.6 released, 2026-12-11 (commit 5cde6e5): the cover shows Twitch's own ad count, and only while Twitch's player plays an ad (2.1.5's clock count went up and down; it covered an ad Twitch's player skipped). 2.1.5, 2026-12-11: a covered ad's "Ad ends in" count goes by the clock, second by second (2.1.4's followed the picture and froze while Twitch's player stood still on the ad); past it, a player still standing on the ad stays covered with "Ad over, waiting for the stream", a minute at most. 2.1.4, 2026-12-10: the count no longer jumped up and down in 4 s steps. 2.1.3, 2026-12-10: a break's end pauses and plays Twitch's player instead of restarting it (a restart is a new session, which Twitch gave an ad at once); an ad no copy is free of plays covered and muted instead of the stream standing still (Twitch's player reloaded itself into a longer pre-roll); nothing on a covered player takes a click, scroll or hotkey; a stream Twitch's player leaves paused when it loads is played. 2.1.2, 2026-12-08: an ear whose song removal locked itself out (the song left in one ear) starts its learning over. 2.1.1: an unlocked stream stays 1440p when its player is restarted (7TV's restart button). 2.1.0: the Ear condom (a loudness limiter with a live graph in the hub); Shazam clips 5 s first, then 10 s; the pill counts down to the next clip; the song's name on hover and in the hub while it's removed; the hub counts the ad breaks blocked since install.
 
 ## Overview
-Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ads are replaced by the stream itself, the songs a streamer plays can be taken out of the stream's sound, loud moments are turned down to a limit the viewer sets (the Ear condom), and 1440p is unlocked through the viewer's own WireGuard VPN. It is a Firefox extension, whose popup (the hub) is where everything is switched and seen, plus a windowless Windows helper that runs only while the extension needs it. The ad blocker and the Ear condom live entirely in the extension; the music filter and the unlock need the helper.
+Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ads are replaced by the stream itself when Twitch has an ad-free copy, and are otherwise hidden under a muted black cover, the songs a streamer plays can be taken out of the stream's sound, loud moments are turned down to a limit the viewer sets (the Ear condom), and 1440p is unlocked through the viewer's own WireGuard VPN. It is a Firefox extension, whose popup (the hub) is where everything is switched and seen, plus a windowless Windows helper that runs only while the extension needs it. The ad blocker and the Ear condom live entirely in the extension; the music filter and the unlock need the helper.
 
 ## Parts
 ### P1: Viewer
@@ -52,20 +52,20 @@ Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ad
 ### P5: Ad blocker
 - kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
 - in: P2 [Mor extension]
-- does: Replaces Twitch's stitched ads with the same stream from another of Twitch's players (background/adblock.js, lib/hls.js; a port of Twitch Morphed's, extended from vaft and Purple AdBlock)
+- does: Lets Twitch's stitched ads through to its player with their markers, so the page can cover them, and plays a copy of the same stream from another of Twitch's players in the ad's place once that copy has proven free of the ad (background/adblock.js, lib/hls.js)
 - trigger: Each usher and media playlist of a Twitch tab, read with filterResponseData (one Blocker per tab)
-- result: The player gets the ad-free copy's pieces in place of the ad's, numbered on; with no clean copy the ad is cut and the player waits; an ad that still reaches the player is covered; ads.twitch.tv is refused
+- result: Without a proven copy the player gets the ad as Twitch sent it; with one, the copy's pieces in place of the ad's, numbered on, the first carrying Twitch's "stream is back" marker; the hub's status and the break count; ads.twitch.tv is refused
 - tech.language: JavaScript
 - tech.runtime: Firefox background page
 
 ### P6: Twitch page scripts
 - kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
 - in: P2 [Mor extension]
-- does: Mor inside the Twitch page (content/twitch.js, ad-banner.js, media-watch.js, player-restart.js, autoplay.js, player-row.js): takes the stream's sound through the music filter and then the Ear condom (either alone), shows Mor's words on the player, covers ads, pauses and plays Twitch's player after a break, plays a stream Twitch left paused when it loaded
+- does: Mor inside the Twitch page (content/twitch.js, ad-banner.js, ad-state.js, media-watch.js, player-restart.js, autoplay.js, player-row.js): takes the stream's sound through the music filter and then the Ear condom (either alone), shows Mor's words on the player, listens to Twitch's player for the ads it plays (ad-state.js, in the page's own world) and covers them, pauses and plays Twitch's player after a break, plays a stream Twitch left paused when it loaded
 - trigger: A Twitch channel page loading, the player's video changing, messages from the background
-- result: The music filter's few words in Twitch's control bar ("Listening in 12 s" counting down to the next clip, "Listening" while it's heard; the song's name as the tooltip while "Removing song"); the Ear condom's levels to the hub while it's open; the ad blocker's label at the player's top left ("Blocking ads (720p)" while a copy plays in the ad's place, "Waiting for ad-free feed" while the player waits); the black ad cover with "Ad ends in m:ss" and the sound off, during which nothing on the player takes a click, scroll or hotkey (the chat still takes typing); a pause and play of Twitch's player at a break's end so sound and picture are in step (left paused if the viewer paused it); a stream left paused in its first seconds after loading played (never one the viewer paused); the player's sound-picture positions in the ad blocker's log
+- result: The music filter's few words in Twitch's control bar ("Listening in 12 s" counting down to the next clip, "Listening" while it's heard; the song's name as the tooltip while "Removing song"); the Ear condom's levels to the hub while it's open; the ad blocker's label at the player's top left ("Blocking ads (720p)" while a copy plays in the ad's place); the black ad cover on the very video Twitch's player plays an ad on, for as long as it does, with "Ad ends in m:ss" (Twitch's own count, only ever going down; "Ad paused" or "Ad loading" with the time left while its player stands still, "Ad ending" when the count has run out) and the sound off, during which nothing on the player takes a click, scroll or hotkey (the chat still takes typing); a pause and play of Twitch's player at a break's end so sound and picture are in step (left paused if the viewer paused it); a stream left paused in its first seconds after loading played (never one the viewer paused); the player's sound-picture positions in the ad blocker's log
 - tech.language: JavaScript
-- tech.runtime: Content scripts on www.twitch.tv and m.twitch.tv
+- tech.runtime: Content scripts on www.twitch.tv, m.twitch.tv and player.twitch.tv; ad-state.js and player-restart.js in the page's MAIN world
 
 ### P7: Page token script
 - kind: module (a piece of code with one job inside a frontend or backend: a component, library or service class)
@@ -215,7 +215,7 @@ Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ad
 - L10: P21 [Firefox Add-ons store] -> P2 [Mor extension]: signed versions and updates
 - L11: P3 [Hub] -> P4 [Background]: switches, retries and report requests; back: the Twitch tab's status
 - L12: P4 [Background] -> P5 [Ad blocker]: each usher and media playlist of a Twitch tab; back: the playlist the player gets
-- L13: P6 [Twitch page scripts] -> P4 [Background]: the stream's sound, the player's state and log lines; back: the label, cover, banner and restart orders
+- L13: P6 [Twitch page scripts] -> P4 [Background]: the stream's sound, the player's state and log lines; back: the ad blocker's switch, the label, banner and restart orders
 - L14: P7 [Page token script] -> P4 [Background]: what the page's own token was asked as (log)
 - L15: P8 [Mini player hider] -> P4 [Background]: the markup of what was hidden (log)
 - L16: P6 [Twitch page scripts] -> P9 [Filter worklet]: the stream's sound and the lined-up song to subtract
@@ -227,19 +227,19 @@ Mor makes watching Twitch in Firefox on Windows better in four ways: Twitch's ad
 
 ## Flows
 ### F1: An ad break
-- S1 step by P5 [Ad blocker]: A few seconds after a stream starts playing, every other player's copy is asked for ahead (logged in first, then three Android copies logged out), so none is asked inside a break
-- S2 step by P5 [Ad blocker]: A playlist the player polls carries stitched ad pieces
+- S1 step by P5 [Ad blocker]: A few seconds after a stream starts playing, three copies are asked for logged out (as Twitch's Android app, picture-by-picture and autoplay players) and read every 20 s, so none is asked inside a break
+- S2 step by P5 [Ad blocker]: The newest piece of the playlist the player polls is an ad: the ad's pieces go to the player with Twitch's ad markers
 - S3 step by P8 [Mini player hider]: Twitch's small player above the chat is hidden and muted
-- S4 question by P5 [Ad blocker]: Is one of the copies free of the ad?
+- S7 step by P6 [Twitch page scripts]: Twitch's player says it plays an ad: that video is covered black, its sound off, with "Ad ends in m:ss" (Twitch's own count, standing while its player stands); nothing on the player takes a click, scroll or hotkey; the hub says why it isn't replaced
+- S4 question by P5 [Ad blocker]: Has a copy stayed free of the ad for 10 s of the break?
   - "yes" -> S9
   - "no" -> S5
-- S5 step by P5 [Ad blocker]: While the search runs, the ad is held back and the player waits on what it has, with "Waiting for ad-free feed" on it; the copies are asked again every 4 s
-- S6 question by P5 [Ad blocker]: Is a search for a copy still running (and the player has something to wait on)?
-  - "yes" -> S4
-  - "no" -> S7
-- S7 step by P6 [Twitch page scripts]: The ad plays covered black, its sound off, with "Ad ends in m:ss": Twitch's own ad count when its player shows one (it stands while the player stands still on the ad); once Twitch's ad label has been seen on the page, only while its player shows it (an ad in the playlist its player skips isn't covered); otherwise counted down by the clock (when that runs out while Twitch's player still stands still on the ad, "Ad over, waiting for the stream" until it plays, a minute at most); nothing on the player takes a click, scroll or hotkey; the hub says the ad wasn't blocked and why; a copy found later takes over
-- S8 end by P6 [Twitch page scripts]: At the break's end Twitch's player is paused and played again in the same session so sound and picture are in step, and the cover goes with the ad's count
-- S9 step by P5 [Ad blocker]: The player gets the clean copy's pieces in place of the ad's, numbered on from its own, with "Blocking ads" at its top left
+- S5 step by P5 [Ad blocker]: The ad plays on under the cover; the copies are read again at every poll, and one that gets the ad is never used
+- S6 question by P5 [Ad blocker]: Is the break over (two polls in a row without ad pieces)?
+  - "yes" -> S8
+  - "no" -> S4
+- S8 end by P6 [Twitch page scripts]: Twitch's player says the stream is back: the cover and the muting come off; the hub says "Last ad break covered"
+- S9 step by P5 [Ad blocker]: The player gets the copy's pieces in place of the ad's, numbered on from its own, the first with Twitch's "stream is back" marker: its player ends the ad, the cover comes off, "Blocking ads" shows at its top left
 - S10 end by P6 [Twitch page scripts]: At the break's end Twitch's player is paused and played again in the same session so sound and picture are in step
 
 ### F2: A song is taken out
