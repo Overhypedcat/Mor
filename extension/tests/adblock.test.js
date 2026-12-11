@@ -2005,9 +2005,8 @@ test("an ad that plays (no ad-free copy, nothing to wait on) is covered until th
   for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
   assert.strictEqual(c.status().cover, null);
   await c.poll(NATIVE_1080, media("n", 0, "aaa", true)); // a pre-roll
-  const told = JSON.parse(JSON.stringify(c.status().cover));
-  assert.deepStrictEqual({ ...told, endsAt: undefined }, { channel: "somechannel", endsInMs: 24000, at: c.now, held: false, endsAt: undefined });
-  assert.ok(Number.isFinite(told.endsAt), "the ad's end on the stream's clock, for the page to tell a sooner end");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.status().cover)),
+    { channel: "somechannel", endsInMs: 24000, at: c.now, held: false });
   assert.strictEqual(c.status().onPlayer, false, "no label under the cover");
   c.now += 24000;
   await c.poll(NATIVE_1080, media("n", 12, "aaal", true)); // the ad's last segments, to 30 s
@@ -2057,24 +2056,20 @@ test("an ad-free copy found while a covered ad plays ends the cover with the ad 
   for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
   await c.poll(NATIVE_1080, media("n", 0, "aaa", true)); // a pre-roll, covered: 24 s past the newest segment
   assert.strictEqual(c.status().cover.endsInMs, 24000);
-  const announced = c.status().cover.endsAt;
   c.backupHasAds("site@android", false);
   c.now += 5000;
   const out = await c.poll(NATIVE_1080, media("n", 1, "aaa", true));
   assert.ok(!out.includes("/ads/n3"), "the copy plays");
   assert.ok(c.status().cover.endsInMs <= 0, "only what the player has of the ad stays covered");
-  assert.ok(c.status().cover.endsAt < announced, "told as an end that came sooner, for the page to take");
 });
 
 test("an announced end later than the stream's return is cut back once the stream is clearly back", async () => {
   const c = await watching();
   for (const type of PLAYER_TYPES) c.backupHasAds(type, true);
   await c.poll(NATIVE_1080, media("n", 0, "aaa", true)); // announced to 30 s, its segments end at 6 s
-  assert.strictEqual(c.status().cover.endsAt - Playlists.START, 30000, "the ad's end on the stream's clock");
   c.now += 10000;
   await c.poll(NATIVE_1080, media("n", 5, "llll", false)); // the stream back from 10 s, newest 18 s
   assert.strictEqual(c.status().cover.endsInMs, 6000 - 18000);
-  assert.strictEqual(c.status().cover.endsAt - Playlists.START, 6000, "told as an end that came sooner");
 });
 
 test("a covered ad is told to the page with every poll, so its count starts afresh each time", async () => {

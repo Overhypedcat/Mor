@@ -145,7 +145,7 @@ function load() {
     + "place() {} remove() {} update(model) { this.model = model; } } };", sandbox);
   // the banner draws nothing here: what it was told is kept (its time and words are ad-banner.js's own, tested there)
   sandbox.RealAdBanner = require("../content/ad-banner.js");
-  vm.runInContext("var AdBanner = { textAt: RealAdBanner.textAt, coverLeft: RealAdBanner.coverLeft, coverText: RealAdBanner.coverText, coverWhy: RealAdBanner.coverWhy, "
+  vm.runInContext("var AdBanner = { textAt: RealAdBanner.textAt, coverText: RealAdBanner.coverText, coverWhy: RealAdBanner.coverWhy, "
     + "Banner: class { constructor() { banners.push(this); this.time = null; } "
     + "show(container, text, below) { this.container = container; this.text = text; this.below = below; } "
     + "cover(container, time, why) { this.coverOn = container; this.time = time; this.why = why; } }, "
@@ -455,18 +455,21 @@ test("an ad no copy could replace is covered black with its time left, its sound
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   assert.strictEqual(t.banners[0].coverOn, stream.closest());
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:27", "24 s past the newest video, the picture 3 s behind it");
   assert.strictEqual(t.banners[0].text, null, "no label under the cover");
   assert.strictEqual(stream.muted, true);
-  stream.currentTime = 126; // 26 s played
+  stream.currentTime = 126; // 26 s on
+  t.clock.ahead = 26000;
   t.intervals[2]();
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:01");
   stream.currentTime = 128.5; // over on screen, but the newest video isn't buffered yet when counted: kept 2 s more
+  t.clock.ahead = 28500;
   t.intervals[2]();
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:01");
   stream.currentTime = 131.5; // the cover comes off and the sound comes back by itself
+  t.clock.ahead = 31500;
   t.intervals[2]();
   assert.strictEqual(t.banners[0].time, null);
   assert.strictEqual(stream.muted, false);
@@ -477,7 +480,7 @@ test("a stream waiting on an ad with no ad-free copy is covered, counted by the 
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
   await t.say({ type: "ads", banner: null, until: 0,
-    cover: { channel: "someone", endsInMs: 24000, at: Date.now(), held: true } });
+    cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead, held: true } });
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:24", "the picture stands still: nothing behind it to add");
   assert.strictEqual(t.banners[0].why, t.sandbox.RealAdBanner.coverWhy(true));
   t.clock.ahead = 10000; // (the video's own time stands still meanwhile)
@@ -510,10 +513,11 @@ test("the music filter rests while the stream stalls or is covered, and goes on 
   assert.strictEqual(last(), true);
   t.dispatch("playing", stream);
   assert.strictEqual(last(), false);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   assert.strictEqual(last(), true);
   await t.say({ type: "ads", banner: null, until: 0, cover: null });
   stream.currentTime = 200;
+  t.clock.ahead = 100000;
   t.intervals[2]();
   assert.strictEqual(last(), false);
 });
@@ -539,7 +543,7 @@ test("while an ad is covered, nothing on the player takes a click, nor its hotke
   const pause = element("stream", true);
   const chat = element(null);
   assert.ok(t.clickOn(picture), "no cover: the page gets the click");
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   for (const type of ["click", "dblclick", "mousedown", "pointerdown", "mouseup", "pointerup", "auxclick", "wheel"]) {
     assert.ok(!t.clickOn(picture, type), `the ad and Twitch's click layer get no ${type}`);
   }
@@ -554,6 +558,7 @@ test("while an ad is covered, nothing on the player takes a click, nor its hotke
   assert.ok(t.clickOn(chat), "nothing off the player is touched");
   assert.ok(t.clickOn({ inside: "stream" }), "not an element (the window, a text node's stand-in)");
   stream.currentTime = 131.5; // the ad over: the cover comes off
+  t.clock.ahead = 31500;
   t.intervals[2]();
   assert.strictEqual(t.banners[0].time, null);
   assert.ok(t.clickOn(picture), "the player takes clicks again");
@@ -566,13 +571,14 @@ test("the viewer's own mute stays after a covered ad, and an unmute during it is
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
   stream.muted = true; // muted by the viewer before the ad
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   await t.say({ type: "ads", banner: null, until: 0, cover: null });
   stream.currentTime = 132; // that ad over on screen
+  t.clock.ahead = 32000;
   t.intervals[2]();
   assert.strictEqual(stream.muted, true);
   stream.muted = false;
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   assert.strictEqual(stream.muted, true);
   stream.muted = false; // the viewer turns it on during the ad
   t.intervals[2]();
@@ -581,23 +587,30 @@ test("the viewer's own mute stays after a covered ad, and an unmute during it is
   assert.strictEqual(stream.muted, false);
 });
 
-test("a covered ad's time stands while the player is paused, and the cover is only on the channel it's for", async () => {
+test("a covered ad's time counts on while the player is paused, past it the cover waits for the picture, only on its channel", async () => {
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
   stream.paused = true;
-  t.clock.ahead = 60000; // a minute paused (or stalled, or playing out what it has while nothing new comes)
+  t.clock.ahead = 10000;
   t.intervals[2]();
-  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:17", "the clock goes on, whatever the player does");
   assert.ok(t.played().length >= 1, "nothing on the covered player takes a click: a paused one is played (by Twitch's "
     + "player, so its controls agree), its sound off");
   assert.strictEqual(t.played()[0].id, "stream");
-  stream.paused = false;
-  stream.currentTime = 110; // 10 s played on
+  t.clock.ahead = 40000; // its time is up, but the picture still has the ad ahead of it, and it's still told
   t.intervals[2]();
-  assert.strictEqual(t.banners[0].time, "Ad ends in 0:17");
+  assert.strictEqual(t.banners[0].time, "Ad over, waiting for the stream");
+  assert.strictEqual(stream.muted, true);
+  stream.paused = false;
+  stream.currentTime = 130; // the picture past the ad
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null);
+  assert.strictEqual(stream.muted, false);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:24", "a new count (nothing buffered around the picture now)");
   t.page.href = "https://www.twitch.tv/videos/123"; // Twitch's page moved on to a video, the cover not told off yet
   t.intervals[1](); // (the page's channel is read again)
   t.intervals[0]();
@@ -610,7 +623,7 @@ test("a mute the viewer makes after turning the sound on during a covered ad sta
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   stream.muted = false; // on during the ad
   t.intervals[2]();
   stream.muted = true; // and off again, by the viewer
@@ -623,7 +636,7 @@ test("a cover with no end given goes by itself when it isn't told again", async 
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: null, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: null, at: Date.now() + t.clock.ahead } });
   assert.strictEqual(t.banners[0].time, "Ad playing, waiting for it to end");
   t.clock.ahead = 16000;
   t.intervals[2]();
@@ -635,49 +648,34 @@ test("a covered ad told off early (a long pause) stays covered until its own cou
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   await t.say({ type: "ads", banner: null, until: 0, cover: null });
-  stream.currentTime = 110;
+  t.clock.ahead = 10000;
   t.intervals[2]();
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:17");
   assert.strictEqual(stream.muted, true);
-  stream.currentTime = 132;
+  t.clock.ahead = 32000; // (told off: not waited past its count for the picture)
   t.intervals[2]();
   assert.strictEqual(t.banners[0].time, null);
   assert.strictEqual(stream.muted, false);
 });
 
-test("a covered ad's player starting again on the same video counts on from what was left, not from its old time", async () => {
+test("a covered ad's player starting again on the same video doesn't change its count", async () => {
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   stream.currentTime = 110;
+  t.clock.ahead = 10000;
   t.intervals[2]();
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:17");
   stream.currentTime = 0.5; // the player started again
   t.intervals[2]();
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:17");
-  stream.currentTime = 20;
+  t.clock.ahead = 30000; // its time up, the player playing
   t.intervals[2]();
-  assert.strictEqual(t.banners[0].time, null, "over: not hours of cover");
+  assert.strictEqual(t.banners[0].time, null, "not hours of cover");
   assert.strictEqual(stream.muted, false);
-});
-
-test("a covered ad's time counts down evenly through the playlist's own unevenness, and takes a real change", async () => {
-  const t = load();
-  const stream = t.video("stream", 1200);
-  t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
-  stream.currentTime = 105;
-  t.intervals[2]();
-  assert.strictEqual(t.banners[0].time, "Ad ends in 0:22");
-  // told again, 2 s off the running count (a segment the playlist lists before the player has it)
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 20000, at: Date.now() } });
-  assert.strictEqual(t.banners[0].time, "Ad ends in 0:22");
-  // told again: the break's next ad, 15 s more
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 35000, at: Date.now() } });
-  assert.strictEqual(t.banners[0].time, "Ad ends in 0:35");
 });
 
 test("Twitch's player started again after a covered ad takes the cover off at once", async () => {
@@ -685,7 +683,7 @@ test("Twitch's player started again after a covered ad takes the cover off at on
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
   await t.store({ debugBreakEnd: "restart" });
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   await t.say({ type: "ads", banner: null, until: 0, cover: null });
   await t.say({ type: "restart-player" });
   t.intervals[2]();
@@ -697,7 +695,7 @@ test("a pause/play after a covered ad leaves it covered to the end of its count"
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   await t.say({ type: "ads", banner: null, until: 0, cover: null });
   await t.say({ type: "restart-player" });
   t.intervals[2]();
@@ -709,31 +707,9 @@ test("a covered ad's count that turns out over a second longer is taken at once"
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 25500, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 25500, at: Date.now() + t.clock.ahead } });
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:29");
-});
-
-test("a covered ad's count stands while Twitch's player stands still on it, and goes on evenly once it plays", async () => {
-  const t = load();
-  const stream = t.video("stream", 1200);
-  t.videos.push(stream);
-  const end = 5_000_000;
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now(), endsAt: end } });
-  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
-  // the player stalls on the ad: its picture stands, the playlist moves on 2 s a poll, for 20 s
-  stream.readyState = 2;
-  for (let left = 22000; left >= 4000; left -= 2000) {
-    await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: left, at: Date.now(), endsAt: end } });
-    assert.strictEqual(t.banners[0].time, "Ad ends in 0:27", `told ${left} ms with the picture standing still`);
-  }
-  // it plays again: second by second
-  stream.readyState = 4;
-  for (let second = 1; second <= 3; second++) {
-    stream.currentTime = 100 + second;
-    t.intervals[2]();
-    assert.strictEqual(t.banners[0].time, `Ad ends in 0:${27 - second}`);
-  }
 });
 
 test("a covered ad's picture buffered on a clock of its own doesn't lengthen the count", async () => {
@@ -742,39 +718,10 @@ test("a covered ad's picture buffered on a clock of its own doesn't lengthen the
   const ranges = [[70, 103], [4114, 4477]]; // (Twitch's player buffered the ad's picture far past the stream's time)
   stream.buffered = { length: 2, start: (i) => ranges[i][0], end: (i) => ranges[i][1] };
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now(), endsAt: 5_000_000 } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 23000, at: Date.now(), endsAt: 5_000_000 } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 23000, at: Date.now() + t.clock.ahead } });
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
-});
-
-test("a covered ad's player started again after standing still on it takes the next count told, shorter too", async () => {
-  const t = load();
-  const stream = t.video("stream", 1200);
-  t.videos.push(stream);
-  const end = 5_000_000;
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now(), endsAt: end } });
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 6000, at: Date.now(), endsAt: end } });
-  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27", "standing still: the count stands");
-  stream.currentTime = 1; // Twitch's player reloaded itself, at the live edge
-  t.intervals[2]();
-  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27", "counted on from what was left");
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 4000, at: Date.now(), endsAt: end } });
-  assert.strictEqual(t.banners[0].time, "Ad ends in 0:04", "the next count told is taken: 4 s past the newest, nothing buffered yet");
-});
-
-test("a covered ad's picture jumping onto a timeline of its own neither ends the cover nor stretches it", async () => {
-  const t = load();
-  const stream = t.video("stream", 1200);
-  t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now(), endsAt: 5_000_000 } });
-  stream.currentTime = 4114; // (the ad's own picture times, thousands of seconds past the stream's)
-  stream.buffered = { length: 1, start: () => 4114, end: () => 4477 };
-  t.intervals[2]();
-  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27", "covered on, counted from what was left");
-  assert.strictEqual(stream.muted, true);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 20000, at: Date.now(), endsAt: 5_000_000 } });
-  assert.strictEqual(t.banners[0].time, "Ad ends in 0:40", "the next count told, its buffer ahead capped at 20 s");
 });
 
 test("a covered ad's picture outside every buffered stretch adds nothing ahead of it", async () => {
@@ -782,29 +729,97 @@ test("a covered ad's picture outside every buffered stretch adds nothing ahead o
   const stream = t.video("stream", 1200);
   stream.buffered = { length: 1, start: () => 120, end: () => 150 };
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now(), endsAt: 5_000_000 } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:24");
 });
 
-test("a covered ad whose end came sooner while the picture stands still on it moves its count by as much", async () => {
+test("a covered ad's time counts down by the clock, second by second, through the playlist's own unevenness", async () => {
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now(), endsAt: 5_000_000 } });
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 10000, at: Date.now(), endsAt: 5_000_000 } });
-  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27", "standing still: the count stands");
-  // a copy found: the end cut back 18 s, past the newest segment already (12 s ago)
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: -12000, at: Date.now(), endsAt: 4_982_000 } });
-  assert.strictEqual(t.banners[0].time, "Ad ends in 0:09", "18 s off the running count, the ad still covered");
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
+  for (let second = 1; second <= 5; second++) {
+    t.clock.ahead = second * 1000;
+    t.intervals[2]();
+    assert.strictEqual(t.banners[0].time, `Ad ends in 0:${27 - second}`);
+  }
+  // told again, a segment off the running count either way (one the playlist lists before the player has it)
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 18000, at: Date.now() + t.clock.ahead } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:22");
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 19500, at: Date.now() + t.clock.ahead } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:22");
+  // told again: the break's next ad, 15 s more
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 34000, at: Date.now() + t.clock.ahead } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:37");
+});
+
+test("a covered ad's time counts down while Twitch's player stands still on the ad, and stays while it still does", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
+  // the player stalls on the ad (as seen: 37 s): its picture stands, the playlist moves on 2 s a poll
+  stream.readyState = 2;
+  stream.paused = true;
+  let shown = 27;
+  for (let poll = 1; poll <= 12; poll++) {
+    t.clock.ahead = poll * 2000;
+    await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000 - poll * 2000, at: Date.now() + t.clock.ahead } });
+    const now = t.banners[0].time;
+    const seconds = now.startsWith("Ad ends in") ? Number(now.slice(-2)) : 0;
+    assert.ok(seconds <= shown && seconds >= shown - 2, `poll ${poll}: ${now}, never up, never stuck`);
+    shown = seconds;
+  }
+  t.clock.ahead = 32000; // its time up, the player still standing still on the ad
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad over, waiting for the stream");
   assert.strictEqual(stream.muted, true);
+  stream.readyState = 4; // it plays again, from near the live edge
+  stream.paused = false;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null);
+  assert.strictEqual(stream.muted, false);
+});
+
+test("a covered ad whose end came sooner while the player stands still on it stays covered until it plays", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
+  stream.paused = true; // standing still on the ad
+  t.clock.ahead = 20000;
+  t.intervals[2]();
+  // the stream clearly back: the end cut back 18 s, already past the newest segment
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: -10000, at: Date.now() + t.clock.ahead } });
+  assert.strictEqual(t.banners[0].time, "Ad over, waiting for the stream", "its frozen picture still on the ad");
+  assert.strictEqual(stream.muted, true);
+  stream.paused = false; // it plays again
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null);
+  assert.strictEqual(stream.muted, false);
+});
+
+test("a covered ad's picture playing on a timeline of its own counts at most 20 s of its buffer", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
+  stream.currentTime = 4114; // (the ad's own picture times, thousands of seconds past the stream's)
+  stream.buffered = { length: 1, start: () => 4114, end: () => 4477 };
+  t.clock.ahead = 1000;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:26");
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 22000, at: Date.now() + t.clock.ahead } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:42", "playing there: its buffer ahead counted, at most 20 s of it");
 });
 
 test("a covered ad whose end came sooner is counted to the new end", async () => {
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now(), endsAt: 5_000_000 } });
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 8000, at: Date.now(), endsAt: 4_984_000 } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 8000, at: Date.now() + t.clock.ahead } });
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:11");
 });
 
@@ -1039,13 +1054,14 @@ test("a break's end that comes while its ad is still covered pauses and plays th
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
   await t.say({ type: "restart-player" });
   assert.strictEqual(t.pausePlayed().length, 0, "not under the cover: Twitch's player could put its sound back on");
   assert.strictEqual(t.sent.filter((m) => m.type === "player-restart").length, 0);
   await t.say({ type: "ads", banner: null, until: 0 });
   stream.currentTime = 131.5; // the ad over: the cover comes off
+  t.clock.ahead = 31500;
   t.intervals[2]();
   assert.strictEqual(t.banners[0].time, null);
   assert.strictEqual(t.pausePlayed().length, 1);
@@ -1059,7 +1075,7 @@ test("a break's end left waiting under a cover is dropped when the page moves on
   const t = load();
   const stream = t.video("stream", 1200);
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   await t.say({ type: "restart-player" });
   t.page.href = "https://www.twitch.tv/another";
   t.intervals[1](); // (the page's channel is read again)
@@ -1076,7 +1092,7 @@ test("a pause made under the cover (a media key) stays: the covered player isn't
   const stream = Object.setPrototypeOf(t.video("stream", 1200), t.sandbox.HTMLVideoElement.prototype);
   stream.parentElement = stream.closest();
   t.videos.push(stream);
-  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
   const before = t.played().length;
   stream.closest = () => null; // (as the cover's container: its parent)
   stream.paused = true;
@@ -1095,4 +1111,138 @@ test("a pause made under the cover (a media key) stays: the covered player isn't
   stream.readyState = 4;
   t.intervals[2]();
   assert.strictEqual(t.played().length, before + 2);
+});
+
+test("a covered ad's player standing still on it past its time stays covered a minute at most", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
+  stream.readyState = 2; // stalled, for good
+  t.clock.ahead = 80000;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad over, waiting for the stream");
+  t.clock.ahead = 88000; // a minute past its count
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null);
+  assert.strictEqual(stream.muted, false);
+});
+
+test("a covered ad's end told on after its cover went doesn't bring the cover back", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
+  stream.currentTime = 130;
+  t.clock.ahead = 30000;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null);
+  // told on for a while past its end, the player's buffer a segment fuller now
+  stream.buffered = { length: 1, start: () => 100, end: () => 135 };
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: -2000, at: Date.now() + t.clock.ahead } });
+  assert.strictEqual(t.banners[0].time, null);
+  assert.strictEqual(stream.muted, false);
+  // a new ad, ahead again: covered again
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 30000, at: Date.now() + t.clock.ahead } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:35");
+});
+
+test("a covered ad's count takes the player's buffer as it grows while it plays", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
+  stream.buffered = { length: 1, start: () => 70, end: () => 110 }; // (10 s ahead of its picture now)
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:34");
+});
+
+test("a covered ad's count stands while the viewer keeps it paused; Twitch's own stall pause isn't theirs", async () => {
+  const t = load();
+  const stream = Object.setPrototypeOf(t.video("stream", 1200), t.sandbox.HTMLVideoElement.prototype);
+  stream.parentElement = stream.closest();
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
+  stream.closest = () => null; // (as the cover's container: its parent)
+  stream.readyState = 2; // Twitch's player standing still on the ad pauses itself
+  stream.paused = true;
+  t.dispatch("pause", stream);
+  t.clock.ahead = 40000;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad over, waiting for the stream");
+  // a new ad; playing, then the viewer pauses it (a media key)
+  stream.readyState = 4;
+  stream.paused = false;
+  t.dispatch("play", stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() + t.clock.ahead } });
+  const shown = t.banners[0].time;
+  stream.paused = true;
+  t.dispatch("pause", stream);
+  for (const ahead of [45000, 50000, 60000]) {
+    t.clock.ahead = ahead;
+    await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000 - (ahead - 40000), at: Date.now() + t.clock.ahead } });
+    assert.strictEqual(t.banners[0].time, shown, "the ad waits with the viewer");
+  }
+  stream.paused = false; // played again: counted on
+  t.dispatch("play", stream);
+  t.clock.ahead = 65000;
+  t.intervals[2]();
+  assert.notStrictEqual(t.banners[0].time, shown);
+  assert.match(t.banners[0].time, /^Ad ends in 0:2[0-9]$/);
+});
+
+test("a covered ad's count told again later with the same measure doesn't move", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  const at = Date.now();
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at } });
+  for (const ahead of [1500, 1900, 3800]) { // (other news of the tab: the same poll's count, told again)
+    t.clock.ahead = ahead;
+    await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at } });
+    assert.strictEqual(t.banners[0].time, `Ad ends in 0:${String(Math.ceil((27000 - ahead) / 1000)).padStart(2, "0")}`);
+  }
+});
+
+test("a covered ad's count doesn't swing with the player's buffer rising and falling a segment", async () => {
+  const t = load();
+  const stream = t.video("stream", 1200);
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  const seen = [];
+  for (let poll = 1; poll <= 10; poll++) {
+    t.clock.ahead = poll * 2000;
+    stream.currentTime = 100 + poll * 2;
+    const ahead = poll % 3 === 0 ? 1 : 5; // (a late poll now and then: two new segments the player doesn't have yet)
+    stream.buffered = { length: 1, start: () => 70, end: () => stream.currentTime + ahead };
+    await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000 - poll * 2000, at: Date.now() + t.clock.ahead } });
+    seen.push(Number(t.banners[0].time.slice(-2)));
+  }
+  for (let i = 1; i < seen.length; i++) assert.strictEqual(seen[i], seen[i - 1] - 2, `evenly down: ${seen}`);
+});
+
+test("a covered ad paused by the viewer, told off meanwhile, counts out only what was left once it plays", async () => {
+  const t = load();
+  const stream = Object.setPrototypeOf(t.video("stream", 1200), t.sandbox.HTMLVideoElement.prototype);
+  stream.parentElement = stream.closest();
+  t.videos.push(stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: { channel: "someone", endsInMs: 24000, at: Date.now() } });
+  stream.closest = () => null; // (as the cover's container: its parent)
+  t.clock.ahead = 10000;
+  t.intervals[2]();
+  stream.paused = true; // the viewer pauses (a media key), 17 s of the ad left
+  t.dispatch("pause", stream);
+  await t.say({ type: "ads", banner: null, until: 0, cover: null }); // the playlist past the ad
+  t.clock.ahead = 100000;
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:17", "its frozen ad frame stays covered");
+  stream.paused = false; // played again
+  t.dispatch("play", stream);
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, "Ad ends in 0:17");
+  t.clock.ahead = 119500; // what was left, counted out
+  t.intervals[2]();
+  assert.strictEqual(t.banners[0].time, null, "not black over the stream for long");
+  assert.strictEqual(stream.muted, false);
 });

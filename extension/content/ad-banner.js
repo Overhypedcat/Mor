@@ -66,15 +66,6 @@ const AdBanner = (() => {
     return ads && ads.banner && now < ads.until ? ads.banner : null;
   }
 
-  // How much of the ad is left on screen (ms), or null when it can't be told; <= 0 when it's over on screen.
-  // cover: {endsInMs: the ad left past the stream's newest segment}; lead: how far the player's picture was behind
-  // the newest video it had when the cover was told (ms); played: how much the picture has played since (ms). (The
-  // player's own progress, not the clock: paused, stalled or playing out a held-back ad, the time stands with it.)
-  function coverLeft(cover, lead, played) {
-    if (!cover || cover.endsInMs == null) return null;
-    return cover.endsInMs + lead - played;
-  }
-
   // Why the player is black, under the time: Twitch puts its ads into the stream itself, and the cover says what
   // Mor did about this one (held: the stream waits on it cut out; else it plays under the black, its sound off).
   const WHY_HELD = "Twitch put an ad into the stream here. Mor cut it out, but Twitch has no ad-free copy of the "
@@ -177,7 +168,7 @@ const AdBanner = (() => {
     }
   }
 
-  return { Banner, textAt, coverLeft, coverText, coverWhy, typing, hotkey, COVER_STOPS, COVER_KEYS };
+  return { Banner, textAt, coverText, coverWhy, typing, hotkey, COVER_STOPS, COVER_KEYS };
 })();
 
 if (typeof module !== "undefined") module.exports = AdBanner;

@@ -49,10 +49,11 @@
   let ads = null; // the ad blocker's banner, as the background last said: {banner, until}
   let banner = null; // made when there's first something to show
   let silenced = null; // the video whose sound Mor turned off for a covered ad: {video, byMor (it was on before)}
-  // the covered ad as last told, and where the player stood then: {told (the message's), cover (as counted on),
-  // video, start (its currentTime), startAt (the clock then), lead, left, byClock}. A held stream (told.held: it
-  // stands still on its ad, cut out) is counted by the clock, as its picture doesn't move; a playing ad by the
-  // picture's own progress.
+  // the covered ad as last told: {told (the message's), cover (the one counted to), video, endAt (the clock's moment
+  // its count runs out, null when its end isn't given), byClock (a held stream: told.held), lead (how far its
+  // picture was behind its newest video, the most measured), waited (how long the viewer kept it paused), looked
+  // (the clock at the last look), shown (its cover on at the last look)}. The count goes
+  // by the clock: Twitch's player can stand still on an ad for most of it.
   let covering = null;
   let breakEnd = null; // storage debugBreakEnd, for trying out (see "restart-player")
   let pausePlayAfterCover = null; // the channel whose break ended while its ad was still covered
@@ -61,16 +62,13 @@
   const COVER_MARGIN_MS = 2000; // the cover stays this long past the end it counts to (the newest segment isn't
   // buffered yet when the time is counted)
   const COVER_STALE_MS = 15000; // a cover with no end given, not told again for this long, is dropped
-  // a new count up to COVER_LONGER_MS longer than the running one leaves it running; a shorter one too, up to
-  // COVER_EVEN_MS for a stream held still (counted by the clock), and always for a playing ad unless its end came
-  // sooner (showBanner)
+  // a new count up to COVER_LONGER_MS later or COVER_EVEN_MS sooner than the running one leaves it running
   const COVER_EVEN_MS = 3000;
   const COVER_LONGER_MS = 1000;
+  // a player still standing still on the ad when its time is up stays covered at most this long past its count
+  const COVER_LATE_MS = 60000;
   const BUFFER_GAP_S = 0.1; // the picture this close before a buffered stretch plays on into it
   const LEAD_MAX_MS = 20000; // Twitch's live player keeps a few seconds ahead of its picture, a struggling one 14 s
-  // the picture this much further on than the clock went: a jump onto a timeline of its own, not play (a seek to
-  // the live edge after a stall is play: it covers the ad that went by meanwhile, never more than a break)
-  const COVER_JUMP_S = 300;
 
   function tell(message) {
     try { port.postMessage(message); } catch (error) { /* the background is reloading: it asks again */ }
@@ -516,14 +514,15 @@
   function tellPaused() {
     if (node && video) node.port.postMessage({ type: "paused", paused: video.paused || stalled || covered });
   }
-  // (a pause while the cover is on, with the picture kept, comes from outside the page, a media key: the viewer's,
-  // kept until they play again; a pause of Twitch's reloading its player has no picture left and isn't theirs)
+  // (a pause while the cover is on, of a player that was playing, comes from outside the page, a media key: the
+  // viewer's, kept until they play again; Twitch's own pauses come when its player stands still on the ad (readyState
+  // 2, seen in real breaks) or reloads it (no picture left), and aren't theirs)
   for (const kind of ["pause", "play", "playing"]) {
     document.addEventListener(kind, (event) => {
       const target = event.target;
       if (!shielded || !(target instanceof HTMLVideoElement)
         || (target.closest(".video-player__container") || target.parentElement) !== shielded) return;
-      coverPausedByViewer = kind === "pause" && target.paused && target.readyState >= 2;
+      coverPausedByViewer = kind === "pause" && target.paused && target.readyState >= 3;
     }, true);
   }
   for (const kind of ["pause", "play", "playing", "waiting", "emptied"]) {
@@ -637,59 +636,55 @@
     if (!banner) banner = new AdBanner.Banner();
     const v = text || told || covering ? watchedVideo() : null;
     const container = v && (v.closest(".video-player__container") || v.parentElement);
-    // (each time it's told, the count starts again from where the player stands; told off, the count it has runs
-    // out by itself, so the ad it was counting is covered to its end: a cover with no end given goes at once)
+    // (the count goes by the clock: the ad's end on screen is a moment, the playlist's end of the ad plus the video
+    // the player has ahead of its picture; each time it's told, a new moment more than a second later or a few
+    // seconds sooner is news, anything closer is the playlist's own unevenness. Told off, the count it has runs
+    // out by itself; a cover with no end given goes at once)
     if (told && v && (!covering || covering.told !== told || covering.video !== v)) {
       const byClock = Boolean(told.held);
-      const fresh = { told, cover: told, video: v, start: v.currentTime, startAt: now, lead: byClock ? 0 : leadMs(v),
-        byClock };
-      // (a new count within a segment or so of the running one is the playlist's and the buffer's own unevenness,
-      // not news: the running one goes on, so the time counts down evenly; a real change, such as a break's next
-      // ad, is taken)
-      const running = covering && covering.video === v && covering.byClock === byClock
+      // (the same ad's count: also after its cover went, while what's told is past its end: the background tells it
+      // a while longer; only an ad ahead again is a new one)
+      const same = covering && covering.video === v && covering.byClock === byClock
         && covering.cover.channel === told.channel
-        && covering.cover.endsInMs != null && told.endsInMs != null
-        ? AdBanner.coverLeft(covering.cover, covering.lead, coverPlayed(covering, v, now)) : null;
-      // (a longer one is taken sooner: the cover mustn't go before the ad)
-      const apart = running == null ? null : AdBanner.coverLeft(fresh.cover, fresh.lead, 0) - running;
-      // (counted by the picture, a shorter one is news only when the ad's end itself came sooner: otherwise it's
-      // the playlist moving on while the picture stood still, stalled on the ad, which its count already follows)
-      const sooner = running != null && told.endsAt != null && covering.told.endsAt != null
-        && told.endsAt < covering.told.endsAt;
-      // (counted on after the player started again or jumped, where it stands against the ad isn't known: the
-      // next count told is taken, whichever way it goes)
-      const keep = apart != null && apart < COVER_LONGER_MS && !covering.rebased
-        && (byClock ? apart > -COVER_EVEN_MS : !sooner);
-      // (an end that came sooner moves the running count by as much: it keeps following the picture, which may
-      // still stand on the ad, where a count from the playlist's newest segment would already be past it)
-      const moved = !keep && sooner && !byClock && !covering.rebased && apart != null && apart < COVER_LONGER_MS;
-      covering = keep ? { ...covering, told }
-        : moved ? { ...covering, told,
-          cover: { ...covering.cover, endsInMs: covering.cover.endsInMs - (covering.told.endsAt - told.endsAt) } }
-          : fresh;
-    } else if (!told && covering && (covering.cover.endsInMs == null || covering.byClock)) {
+        && (covering.shown !== false || told.endsInMs == null || told.endsInMs <= 0);
+      // (how far the picture is behind its newest video: measured while the player plays, the most seen for the
+      // ad, as its buffer rises and falls a segment with each one fetched; while it stands still on the ad its
+      // buffer says nothing about where its picture is)
+      const standing = v.paused || v.readyState < 3;
+      const lead = byClock ? 0 : !same ? leadMs(v) : standing ? covering.lead : Math.max(covering.lead, leadMs(v));
+      // (from when the background measured it: it tells the same again when other news of the tab comes; and later
+      // by as long as the viewer kept it paused)
+      const waited = same ? covering.waited : 0;
+      const endAt = told.endsInMs == null ? null : told.at + told.endsInMs + lead + waited;
+      const running = same && covering.endAt != null && endAt != null;
+      // (past its end after the cover went, nothing told brings it back)
+      const keep = running && (covering.shown === false && told.endsInMs <= 0
+        || endAt - covering.endAt < COVER_LONGER_MS && covering.endAt - endAt < COVER_EVEN_MS);
+      covering = keep ? { ...covering, told, lead } : { told, cover: told, video: v, endAt, byClock, lead, waited };
+    } else if (!told && covering && (covering.endAt == null || covering.byClock)) {
       covering = null; // (a held stream told off plays again: its cover goes at once)
     }
     let time = null;
     // (only on the channel it's for: not on a video, a clip or another channel Twitch's page moved on to)
     if (covering && v && covering.video === v && covering.cover.channel === channel) {
-      // (the player started again on this video, its time back near 0, or its picture jumped far ahead of the
-      // clock, onto a timeline of its own: counted on from what was left, until the next count told)
-      const jumped = covering.seen && v.currentTime - covering.seen.time
-        > (now - covering.seen.at) / 1000 + COVER_JUMP_S;
-      if (!covering.byClock && (v.currentTime < covering.start || jumped) && covering.left != null) {
-        covering = { ...covering, cover: { ...covering.cover, endsInMs: covering.left }, start: v.currentTime, lead: 0,
-          rebased: true };
+      // (paused by the viewer, the ad waits with them: its count stands, while it stays paused or the ad is told)
+      if (coverPausedByViewer && (told || v.paused) && covering.endAt != null && covering.looked != null) {
+        covering.waited += now - covering.looked;
+        covering.endAt += now - covering.looked;
       }
-      covering.seen = { time: v.currentTime, at: now };
-      const left = AdBanner.coverLeft(covering.cover, covering.lead, coverPlayed(covering, v, now));
-      covering.left = left;
-      // (a held stream is covered as long as it's told held, past its count too: it plays again only then)
+      covering.looked = now;
+      const left = covering.endAt == null ? null : covering.endAt - now;
+      // (a held stream is covered as long as it's told held, past its count too: it plays again only then; a
+      // playing ad's time up while Twitch's player still stands still on it, as long as it's told: it shows the
+      // stream again when it plays, from near the live edge, as seen after such stalls)
+      const late = !covering.byClock && Boolean(told) && left != null && now - covering.endAt < COVER_LATE_MS
+        && (v.paused || v.readyState < 3) && !coverPausedByViewer;
       const on = left == null ? now - covering.cover.at < COVER_STALE_MS
-        : left > -COVER_MARGIN_MS || (covering.byClock && Boolean(told));
-      if (on) time = AdBanner.coverText(left, covering.byClock);
+        : left > -COVER_MARGIN_MS || (covering.byClock && Boolean(told)) || late;
+      if (on) time = AdBanner.coverText(left, covering.byClock || (late && left <= -COVER_MARGIN_MS));
     }
     if (time == null && covering && (!told || covering.video !== v)) covering = null;
+    if (covering) covering.shown = time != null;
     banner.cover(container, time, time != null ? AdBanner.coverWhy(covering.byClock) : "");
     shielded = time != null ? container : null;
     if ((time != null) !== covered) {
@@ -698,7 +693,7 @@
     }
     silence(time != null ? v : null);
     // (nothing on the covered player takes a click, its play button neither: a paused one under the cover, its sound
-    // off, is played, or the ad's count, which goes by its picture, would never end)
+    // off, is played, or the ad would wait under it past its count)
     // (Twitch's player told first, so its own state and controls agree; a pause made under the cover, by a media
     // key, stays: the count stands with it)
     if (time != null && !covering.byClock && v.paused && v.readyState >= 3 && !coverPausedByViewer) {
@@ -739,11 +734,6 @@
       if (!AdBanner.hotkey(path[0] || event.target, shielded, document)) return;
       event.stopImmediatePropagation();
     }, true);
-  }
-
-  // How much of the covered ad has gone by since its count was told (ms): by the picture, or by the clock.
-  function coverPlayed(cover, video, now) {
-    return cover.byClock ? now - cover.startAt : (video.currentTime - cover.start) * 1000;
   }
 
   // How far the player's picture is behind the newest video it has (ms): the ad's end reaches the screen this much
