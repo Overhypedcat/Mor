@@ -86,6 +86,14 @@ const AdBanner = (() => {
     return `Ad ends in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   }
 
+  // The seconds of the ad break left as Twitch's player counts them on its own ad label
+  // ([data-a-target="video-ad-countdown"]: "Ad (0:25)", "Ad 1 of 3 : (0:25)", "0:25"), or null when it shows none.
+  // (Twitch counts the whole break's length down by the time its video has played.)
+  function twitchLeft(text) {
+    const found = /(\d+):(\d{2})(?!.*\d+:\d{2})/.exec(String(text || ""));
+    return found ? Number(found[1]) * 60 + Number(found[2]) : null;
+  }
+
   class Banner {
     constructor() {
       this.host = document.createElement("div");
@@ -168,7 +176,7 @@ const AdBanner = (() => {
     }
   }
 
-  return { Banner, textAt, coverText, coverWhy, typing, hotkey, COVER_STOPS, COVER_KEYS };
+  return { Banner, textAt, coverText, coverWhy, twitchLeft, typing, hotkey, COVER_STOPS, COVER_KEYS };
 })();
 
 if (typeof module !== "undefined") module.exports = AdBanner;

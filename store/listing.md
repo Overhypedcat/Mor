@@ -67,7 +67,9 @@ Paste the text of PRIVACY.md (https://github.com/Overhypedcat/Mor/blob/main/PRIV
 
 ## Screenshots (with captions)
 
-1. `screenshot-1-working.png`: Blocking an ad break, removing a song and playing 1440p through a VPN server, from Mor's toolbar button. 2. `screenshot-2-servers.png`: Your VPN servers, tried in order, with a step-by-step guide to adding Proton VPN ones. 3. `screenshot-3-setup.png`: The ad blocker works with the extension alone; for the rest, Mor shows how to install its helper.
+1. `screenshot-1-working.png`: Blocking an ad break, removing a song, keeping loud moments down with the Ear condom and playing 1440p through a VPN server, from Mor's toolbar button.
+2. `screenshot-2-servers.png`: Your VPN servers, tried in order, with a step-by-step guide to adding Proton VPN ones.
+3. `screenshot-3-setup.png`: The ad blocker and the Ear condom work with the extension alone; for the rest, Mor shows how to install its helper.
 
 ## Icon
 

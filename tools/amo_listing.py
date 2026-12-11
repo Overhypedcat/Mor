@@ -79,7 +79,7 @@ def texts():
 
 def captions():
     s = sections((STORE / "listing.md").read_text(encoding="utf-8"))["Screenshots (with captions)"]
-    found = sorted(re.findall(r"`([^`]+\.png)`:\s*(.+)", s))
+    found = sorted(re.findall(r"`([^`]+\.png)`:\s*(.+?)(?=\s+\d+\.\s+`|\n|$)", s))  # (one caption each, to the next)
     for name, _ in found:
         if not (STORE / name).is_file():
             raise SystemExit(f"store/{name} is named in listing.md but isn't there")

@@ -136,3 +136,13 @@ test("while the cover is on, nothing on the player takes a click, and its hotkey
   const banner = new Banner();
   assert.strictEqual(banner.host.style.set["pointer-events"], "none !important", "the banner itself takes no click");
 });
+
+test("Twitch's own ad count read from its label", () => {
+  const AdBanner = require("../content/ad-banner.js");
+  assert.strictEqual(AdBanner.twitchLeft("Ad (0:25)"), 25);
+  assert.strictEqual(AdBanner.twitchLeft("Ad 1 of 3 : (1:05)"), 65);
+  assert.strictEqual(AdBanner.twitchLeft("Twitch Ad 2 of 3 : (0:09)"), 9);
+  assert.strictEqual(AdBanner.twitchLeft("0:00"), 0);
+  assert.strictEqual(AdBanner.twitchLeft(""), null);
+  assert.strictEqual(AdBanner.twitchLeft(undefined), null);
+});

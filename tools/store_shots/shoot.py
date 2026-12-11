@@ -21,7 +21,9 @@ BG = (14, 14, 16)
 
 def shoot(driver, kind):
     driver.get(f"{PAGE}?{kind}")
-    time.sleep(1.2)
+    time.sleep(9)  # (the Ear condom's graph fills from the right as its levels come: 8 s across)
+    if driver.title.startswith("ERROR"):
+        raise SystemExit(f"The hub failed in the {kind} shot: {driver.title}")
     height = driver.execute_script("return document.body.scrollHeight")
     driver.set_window_size(900, max(600, height + 200))
     time.sleep(0.4)
