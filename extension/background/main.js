@@ -950,7 +950,7 @@ function tellAds(tabId) {
   try {
     const shown = status && status.onPlayer;
     tab.port.postMessage({ type: "ads", on: Boolean(settings.adblock), banner: shown ? status.banner : null,
-      until: shown ? status.bannerUntil : 0 });
+      until: shown ? status.bannerUntil : 0, cover: status ? status.cover : null });
   } catch (error) { /* the page is going away */ }
 }
 

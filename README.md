@@ -27,16 +27,20 @@ FrankerFaceZ.
   and turns its sound off at once, with the time left in the middle ("Ad ends in 0:32"). The time is Twitch's own:
   the count its player keeps of the ad it plays, so it stands still when the player does and never jumps. The cover
   and the muting come off when Twitch's player says the stream is back.
-- Mor keeps copies of the stream ready, asked from Twitch the way its Android and small players ask, logged out.
-  During a break it checks them every two seconds. A copy that has stayed free of the ad for 10 seconds of the break
-  plays in the ad's place, and Twitch's player is told the ad is over, so the cover comes off and the stream plays
-  on. A copy is only trusted after those 10 seconds: Twitch often puts the ad into its copies a few seconds later.
-  So the first 10 seconds of every break are covered.
-- A small label at the top left of the player says "Blocking ads (720p)" while a copy plays in the ad's place, with
+- Mor keeps other feeds of the stream ready, asked from Twitch the way its Android and small players ask, logged
+  out. During a break it checks them every two seconds. A feed that has stayed free of the ad for 10 seconds of the
+  break plays in the ad's place, and Twitch's player is told the ad is over, so the cover comes off and the stream
+  plays on. A feed is only trusted after those 10 seconds: Twitch often puts the ad into its other feeds a few
+  seconds later. So the first 10 seconds of every break are covered. Under the time, the cover says where the
+  search stands: "Looking for an ad-free feed", "Ad-free feed found, checking it stays ad-free", "Ad-free feed
+  found, switching to it", "No ad-free feed yet: Twitch's other feeds have the ad too", "Couldn't get an ad-free
+  feed from Twitch", "No ad-free feed in this quality" (sound only, say), or "No ad-free feed: reload the page to
+  look for one".
+- A small label at the top left of the player says "Blocking ads (720p)" while a feed plays in the ad's place, with
   the quality it plays in, and Mor's hub says the same. That quality can be lower than the one you chose until the
   break ends. When the break is over, Twitch's player is paused and played again at once, so its sound is in step
   with its picture after the switch back. A stream you paused yourself stays paused.
-- When no copy is free of the ad, the hub says so and why ("No ad-free copy"). Such a break isn't counted as blocked.
+- When no feed is free of the ad, the hub says so and why ("No ad-free feed"). Such a break isn't counted as blocked.
 - Under the cover nothing on the player reacts: no click, scroll or player hotkey reaches it, so the ad can't be
   clicked through. Typing in the chat and the rest of the page keep working. The cover and the muting are undone by
   themselves when the ad is over; a sound you had muted yourself stays muted.

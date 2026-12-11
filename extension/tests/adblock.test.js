@@ -730,7 +730,7 @@ test("a stitched ad with no copy goes to Twitch's player as Twitch sent it, its 
   const out = await c.poll(NATIVE_1080, text);
   assert.strictEqual(out, text, "untouched: Twitch's player knows it plays an ad, and the page covers it");
   assert.strictEqual(c.status().activity, MorAdblock.AD_PLAYED);
-  assert.match(c.status().problem, /^No ad-free copy \| .*no copy of the stream could be had/);
+  assert.match(c.status().problem, /^No ad-free feed \| .*no other feed of the stream could be had/);
   assert.strictEqual(c.status().banner, null, "nothing on the player but the page's cover");
   assert.ok(c.lines.some((line) => /^Ad break on somechannel/.test(line)));
 });
@@ -797,7 +797,7 @@ test("a copy that gets the ad within PROVEN_MS is never used", async () => {
   });
   assert.ok(outs.every((out) => !out.includes("anon")), "the ad, covered, all along");
   assert.ok(c.lines.some((line) => /^Copy site@android~anon of somechannel has the ad as well, \d+ s into the break/.test(line)));
-  assert.match(c.status().problem, /Twitch's copies of the stream have the ad as well/);
+  assert.match(c.status().problem, /Twitch's other feeds of the stream have the ad as well/);
   await polls(c, 110, 2, () => "llll");
   assert.strictEqual(c.status().breaks, 0, "not counted as blocked");
   assert.strictEqual(c.status().activity, MorAdblock.LAST_COVERED, "said in the past once it's over");
@@ -994,14 +994,17 @@ test("a covered ad the player restarted away from: the hub stops saying it cover
   assert.strictEqual(c.status().activity, MorAdblock.LAST_COVERED);
 });
 
-test("once said in a break, the red 'No ad-free copy' stays while copies are proven, until a copy plays", async () => {
+test("the hub says what the cover says: 'No ad-free feed' goes when a feed is being checked, after the line's hold", async () => {
   const c = await watching();
   await polls(c, 100, 1, () => "llla"); // (no copies at all: said)
-  assert.match(c.status().problem, /^No ad-free copy/);
+  assert.match(c.status().problem, /^No ad-free feed/);
   await warm(c);
   for (const type of COPY_TYPES) copyIs(c, type, 101, "llll");
-  await polls(c, 101, 2, () => "llla", (i) => { for (const type of COPY_TYPES) copyIs(c, type, 101 + i, "llll"); });
-  assert.match(c.status().problem, /^No ad-free copy/, "not taken back while a copy is still being proven");
+  await polls(c, 101, 1, () => "llla", (i) => { for (const type of COPY_TYPES) copyIs(c, type, 101 + i, "llll"); });
+  assert.match(c.status().problem, /^No ad-free feed/, "held: the cover's line hasn't moved yet");
+  await polls(c, 102, 2, () => "llla", (i) => { for (const type of COPY_TYPES) copyIs(c, type, 102 + i, "llll"); });
+  assert.strictEqual(c.status().problem, null);
+  assert.strictEqual(c.status().cover, "Ad-free feed found, checking it stays ad-free");
 });
 
 test("a covered ad on a stream no longer asked for says the break was left", async () => {
@@ -1018,4 +1021,99 @@ test("an ad announced again in one break isn't carried into the next", () => {
   assert.strictEqual(session.againTags, null);
   assert.strictEqual(session.backAt, null);
   assert.strictEqual(session.markedBack, false);
+});
+
+test("the cover's second line follows the search for an ad-free feed, through to the switch and the break's end", async () => {
+  const c = await watching();
+  await warm(c);
+  for (const type of COPY_TYPES) copyIs(c, type, 100, "llll");
+  await polls(c, 100, 3, () => "llla", (i) => { for (const type of COPY_TYPES) copyIs(c, type, 100 + i, "llll"); });
+  assert.strictEqual(c.status().cover, "Ad-free feed found, checking it stays ad-free");
+  await polls(c, 103, 5, () => "llla", (i) => { for (const type of COPY_TYPES) copyIs(c, type, 103 + i, "llll"); });
+  assert.strictEqual(c.status().cover, MorAdblock.SWITCHING, "a copy took over: said until Twitch's player ends its ad");
+  await polls(c, 108, 3, () => "llll");
+  assert.strictEqual(c.status().cover, null, "the break is over");
+});
+
+test("the cover says when no ad-free feed can be had, and why in a few words", async () => {
+  const c = await watching();
+  await polls(c, 100, 1, () => "llla");
+  assert.strictEqual(c.status().cover, "Couldn't get an ad-free feed from Twitch");
+  assert.strictEqual(MorAdblock.coverLine("Twitch's other feeds of the stream have the ad as well"),
+    "No ad-free feed yet: Twitch's other feeds have the ad too");
+  assert.strictEqual(MorAdblock.coverLine("Twitch's other feeds of the stream are still being checked"), "Looking for an ad-free feed");
+  assert.strictEqual(MorAdblock.coverLine("something else"), "No ad-free feed: reload the page to look for one");
+  c.now += 16000;
+  assert.strictEqual(c.status().cover, null, "a stream no longer asked for: nothing said");
+});
+
+test("while the copies are still to be asked for (a pre-roll at a stream's start), the cover says it's looking", async () => {
+  const c = await watching();
+  c.blocker.prewarm = true; // (as in the browser: the copies are asked 4 s after the stream loads)
+  await polls(c, 100, 1, () => "llla");
+  assert.strictEqual(c.status().cover, "Looking for an ad-free feed");
+  assert.strictEqual(c.status().problem, null, "the search has only begun");
+});
+
+test("a switch called off is said at once, and a copy asked again doesn't take back 'no ad-free feed yet'", async () => {
+  const c = await watching();
+  const b = c.blocker;
+  b.setCoverLine(MorAdblock.SWITCHING, null);
+  b.setCoverLine(MorAdblock.coverLine("Twitch's other feeds of the stream have the ad as well"), "Twitch's other feeds of the stream have the ad as well");
+  assert.strictEqual(b.coverLine, "No ad-free feed yet: Twitch's other feeds have the ad too", "not held behind 'switching'");
+  await warm(c);
+  for (const type of COPY_TYPES) copyIs(c, type, 100, "llla");
+  await polls(c, 100, 4, () => "llla", (i) => { for (const type of COPY_TYPES) copyIs(c, type, 100 + i, "llla"); });
+  const session = [...new Set(b.sessionsByVariant.values())].find((s) => !s.standalone);
+  Object.assign([...session.copies.values()][0], { master: null, asking: new Promise(() => {}) }); // (asked again)
+  [...session.copies.values()][0].reads.clear();
+  await polls(c, 104, 3, () => "llla", (i) => { for (const type of COPY_TYPES) copyIs(c, type, 104 + i, "llla"); });
+  assert.strictEqual(c.status().cover, "No ad-free feed yet: Twitch's other feeds have the ad too");
+});
+
+test("one feed answered with the ad while the others are still on their first ask: still looking", async () => {
+  const c = await watching();
+  await warm(c);
+  const session = [...new Set(c.blocker.sessionsByVariant.values())].find((s) => !s.standalone);
+  for (const type of COPY_TYPES) copyIs(c, type, 100, "llla");
+  Object.assign(session.copies.get(COPY_TYPES[1]), { master: null, answered: false, asking: new Promise(() => {}) });
+  session.copies.get(COPY_TYPES[1]).reads.clear();
+  await polls(c, 100, 2, () => "llla", (i) => { for (const type of COPY_TYPES) copyIs(c, type, 100 + i, "llla"); });
+  assert.strictEqual(c.status().cover, "Looking for an ad-free feed");
+  assert.strictEqual(c.status().problem, null);
+});
+
+test("every feed refused, then asked again: 'Couldn't get' stays", async () => {
+  const c = await watching();
+  const b = c.blocker;
+  await polls(c, 100, 1, () => "llla");
+  const session = [...new Set(b.sessionsByVariant.values())].find((s) => !s.standalone);
+  for (const type of COPY_TYPES) {
+    session.copies.set(type, { master: null, asking: null, askedAt: c.now, reads: new Map(), answered: true });
+  }
+  await polls(c, 101, 3, () => "llla");
+  assert.strictEqual(c.status().cover, "Couldn't get an ad-free feed from Twitch");
+  for (const copy of session.copies.values()) copy.asking = new Promise(() => {});
+  await polls(c, 104, 3, () => "llla");
+  assert.strictEqual(c.status().cover, "Couldn't get an ad-free feed from Twitch", "asked again: not 'looking'");
+  assert.match(c.status().problem, /^No ad-free feed/);
+});
+
+test("a copy playing that fails twice while its read is waited on: dropped, no ad blocker failure", async () => {
+  const c = await watching();
+  await warm(c);
+  for (const type of COPY_TYPES) copyIs(c, type, 100, "llll");
+  await polls(c, 100, 7, () => "llla", (i) => { for (const type of COPY_TYPES) copyIs(c, type, 100 + i, "llll"); });
+  const session = [...new Set(c.blocker.sessionsByVariant.values())].find((s) => !s.standalone);
+  const [type] = [...session.serving.values()];
+  assert.ok(type, "a copy plays");
+  const copy = session.copies.get(type);
+  const key = [...copy.reads.keys()][0];
+  let finish;
+  copy.reads.get(key).work = { done: false, promise: new Promise((resolve) => { finish = resolve; }) };
+  setTimeout(() => { copy.master = null; copy.reads.clear(); finish(); }, 0); // (its second failure, meanwhile)
+  copy.reads.get(key).at = c.now; // (not due again: this poll only waits on it)
+  await c.poll(NATIVE_1080, media("n", 107, "llla", true));
+  assert.ok(!c.lines.some((line) => /failed/i.test(line) && /TypeError|Cannot read/.test(line)), c.lines.join("\n"));
+  assert.notStrictEqual(session.serving.get(key), type, "the copy that failed isn't served (another proven one may be)");
 });

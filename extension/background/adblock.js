@@ -60,7 +60,7 @@ const MorAdblock = (() => {
   // What can go wrong: a few words, then the whole story (lib/shared.js splitProblem).
   const PROBLEMS = {
     markers: ["Needs an update", "Twitch marks ads in a way Mor doesn't know yet, ads may play"],
-    backups: ["No ad-free copy", "No ad-free copy of the stream could be had, so the ad is covered"],
+    backups: ["No ad-free feed", "No ad-free feed of the stream could be had, so the ad is covered"],
     cover: ["Ads not covered", "Twitch's player couldn't be followed on this page, so the ads it plays aren't covered"],
     failed: ["Ad blocker failed", "A playlist couldn't be worked on, ads may play"],
     playlist: ["Needs an update", "A live stream's playlist Mor doesn't know, ads may play"],
@@ -75,9 +75,26 @@ const MorAdblock = (() => {
   const WATCHING = "No ads so far";
   const AD_PLAYED = "Ad covered"; // (an ad Twitch's player played, under Mor's cover: lib/shared.js says it so too)
   const BREAK_OVER = "Ad break over";
-  const NOT_PROVEN_YET = `no copy has been free of the ad for ${PROVEN_MS / 1000} s of the break yet`;
-  const STILL_CHECKED = "Twitch's copies of the stream are still being checked";
+  // (the viewer's word for a copy of the stream is "feed": the cover, the hub and the problems say it so)
+  const NOT_PROVEN_YET = `no feed has been free of the ad for ${PROVEN_MS / 1000} s of the break yet`;
+  const STILL_CHECKED = "Twitch's other feeds of the stream are still being checked";
   const COPY_WAITING = [NOT_PROVEN_YET, STILL_CHECKED];
+  const NO_COPY_AT_ALL = "no other feed of the stream could be had from Twitch";
+  const COPIES_HAVE_AD = "Twitch's other feeds of the stream have the ad as well";
+  const NO_SUCH_QUALITY = "Twitch's other feeds of the stream don't have the quality being watched";
+  const LISTS_UNSEEN = "the stream's list of qualities wasn't seen; loading the page again lets Mor look for an ad-free feed";
+  const SWITCHING = "Ad-free feed found, switching to it";
+  const LINE_HELD_MS = 4000; // the cover's second line stays at least this long (copies can turn clean and back)
+
+  // The cover's second line: where the search for an ad-free feed stands, in a few words (why: copyFor's).
+  function coverLine(why) {
+    if (why === STILL_CHECKED) return "Looking for an ad-free feed";
+    if (why === NOT_PROVEN_YET) return "Ad-free feed found, checking it stays ad-free";
+    if (why === COPIES_HAVE_AD) return "No ad-free feed yet: Twitch's other feeds have the ad too";
+    if (why === NO_COPY_AT_ALL) return "Couldn't get an ad-free feed from Twitch";
+    if (why === NO_SUCH_QUALITY) return "No ad-free feed in this quality";
+    return "No ad-free feed: reload the page to look for one";
+  }
   const LAST_COVERED = "Last ad break covered"; // (a break no copy played in, over: the hub says so in the past)
   const BREAK_LEFT = "Stopped during an ad break"; // no playlist asked for any more: paused, or the stream left
 
@@ -435,6 +452,9 @@ const MorAdblock = (() => {
       this.labelledAt = 0;
       this.bannerSession = null;
       this.adPlayed = false; // an ad of this break went to the player (covered on the page)
+      this.coverLine = null; // the cover's second line: where the search for an ad-free feed stands
+      this.coverWhy = null; // ...its reason (copyFor's)
+      this.coverLineAt = Number.NEGATIVE_INFINITY;
       this.problems = new Map(); // kind -> {detail, at}
       this.breaks = 0; // ad breaks blocked in the stream watched
     }
@@ -471,7 +491,8 @@ const MorAdblock = (() => {
       const onPlayer = showing && this.labelled;
       return { activity: this.activity, problem, banner: showing ? this.banner.text : null,
         bannerUntil: showing ? (onPlayer ? Math.min(this.banner.until, this.labelledAt + HELD_LABEL_MS) : this.banner.until) : 0,
-        onPlayer, breaks: this.breaks, covering: this.activity === AD_PLAYED && this.coveringNow(now) };
+        onPlayer, breaks: this.breaks, covering: this.activity === AD_PLAYED && this.coveringNow(now),
+        cover: this.coverLine && this.coverSession && now - this.coverSession.lastSeen < BANNER_MS ? this.coverLine : null };
     }
 
     // An ad goes to Twitch's player now: its stream's playlist was polled moments ago.
@@ -506,15 +527,16 @@ const MorAdblock = (() => {
     // No copy plays in this ad's place: it goes to Twitch's player, which the page covers. The hub says so and why.
     // waiting: a copy may yet take over in this break (one being checked, or not free of the ad for long enough yet):
     // what the ad blocker is doing, not a problem.
-    adGotThrough(session, why, waiting = false) {
+    adGotThrough(session, why) {
       this.adPlayed = true;
       this.coverSession = session;
-      // (once said in a break, "No ad-free copy" is kept fresh by each poll that has no copy coming, until the break
-      // ends or a copy plays)
-      if (waiting) {
-        // nothing to say: the hub says "Ad covered"
-      } else {
-        this.report("backups", why); // (kept fresh each poll: said in the log only when new or changed)
+      this.setCoverLine(coverLine(why), why);
+      // (the hub says what the cover says: no problem while a feed may yet take over, "No ad-free feed" while none
+      // can; both follow the held line, so they don't flicker; kept fresh each poll, logged only when new or changed)
+      if (COPY_WAITING.includes(this.coverWhy)) {
+        if (this.problems.delete("backups")) this.changed();
+      } else if (this.coverWhy != null) {
+        this.report("backups", this.coverWhy);
       }
       if (this.bannerSession === session) {
         this.banner = null;
@@ -533,7 +555,7 @@ const MorAdblock = (() => {
         seenAgoMs: now - s.lastSeen, lastVariant: s.lastVariantUrl ? s.lastVariantUrl.slice(0, 160) : null,
         variants: s.variants.map((v) => `${v.resolution || "audio"} ${v.codecs || ""}`.trim()),
         breakAgoMs: s.breakStartedAt == null ? null : now - s.breakStartedAt,
-        copies: [...s.copies.entries()].map(([type, c]) => ({ type, master: c.master != null, asking: Boolean(c.asking),
+        copies: [...s.copies.entries()].map(([type, c]) => ({ type, master: c.master != null, asking: Boolean(c.asking), answered: Boolean(c.answered),
           reads: [...c.reads.entries()].map(([quality, r]) => ({ quality: quality.slice(0, 160), resolution: r.resolution,
             readAgoMs: r.at == null ? null : now - r.at, cleanForMs: r.cleanSince == null ? null : now - r.cleanSince,
             failures: r.failures })) })),
@@ -552,7 +574,23 @@ const MorAdblock = (() => {
     }
 
     // copied: a copy played in the break's place (it counts as blocked); otherwise its ad played, covered.
+    // The cover's second line now (null: none); told to the page when it changes.
+    // why: the reason it says (copyFor's). A line stays LINE_HELD_MS before another replaces it, except the switch to a
+    // feed and the end of the break, which are said at once.
+    setCoverLine(line, why = null) {
+      if (this.coverLine === line) return;
+      const now = this.clock();
+      // (a switch called off is said at once too: "switching to it" never stays when it won't happen)
+      if (this.coverLine && line && line !== SWITCHING && this.coverLine !== SWITCHING
+        && now - this.coverLineAt < LINE_HELD_MS) return;
+      this.coverLine = line;
+      this.coverWhy = why;
+      this.coverLineAt = now;
+      this.changed();
+    }
+
     breakOver(copied) {
+      this.setCoverLine(null);
       this.banner = null;
       this.bannerSession = null;
       if (copied) {
@@ -725,6 +763,9 @@ const MorAdblock = (() => {
       this.activity = WATCHING;
       this.banner = null;
       this.adPlayed = false; // (a break left before its end isn't this stream's)
+      this.coverLine = null;
+      this.coverWhy = null;
+      this.coverSession = null;
       // (what was this stream's goes; the page not following Twitch's player is the page's, said until it does)
       for (const kind of [...this.problems.keys()]) if (kind !== "cover") this.problems.delete(kind);
       this.breaks = 0;
@@ -744,7 +785,7 @@ const MorAdblock = (() => {
       const wasLabelled = this.labelled;
       if (!session.quiet) this.labelled = false;
       const output = this.handleMediaPlaylist(session, url, body, playlist, copy,
-        why || (session.standalone ? "a player on its own, whose stream's list of qualities wasn't seen" : ""));
+        why || (session.standalone ? LISTS_UNSEEN : ""));
       if (this.labelled !== wasLabelled) this.changed(); // (the player's label comes and goes with this very poll)
       if (this.detailed()) this.log(`Served ${session.channel}: ${servedSummary(H.parseMedia(output, url))}`);
       return output;
@@ -796,6 +837,7 @@ const MorAdblock = (() => {
           this.say(session, `Playing ${copy.playerType} ${copy.resolution} in the ad's place`, ` on ${session.channel}`);
           session.copyServed = true; // (the player is paused and played when the break is over: restartPlayer)
           if (loud && this.problems.delete("backups")) this.changed();
+          if (loud && this.adPlayed) this.setCoverLine(SWITCHING); // (the cover stays until Twitch's player ends its ad)
           // (an ad the player had already: Twitch's player is told the stream is back, so it ends its ad state)
           const backAt = H.newestTime(H.parseMedia(copy.playlist));
           const back = session.adServed && !session.markedBack ? streamBackTag(backAt) : null;
@@ -822,7 +864,7 @@ const MorAdblock = (() => {
         if (again) session.againTags = again;
         session.adServed = true;
         session.markedBack = false;
-        if (loud) this.adGotThrough(session, why, COPY_WAITING.includes(why));
+        if (loud) this.adGotThrough(session, why);
         this.say(session, stitcher.rewriting ? "The copy got the ad as well: the ad plays, covered"
           : "The ad plays, covered", ` on ${session.channel}${why ? ` (${why})` : ""}`);
         if (stitcher.rewriting) return stitcher.process(playlist, body, H.NATIVE, true, again);
@@ -976,7 +1018,8 @@ const MorAdblock = (() => {
     askCopy(session, type, now) {
       let copy = session.copies.get(type);
       if (!copy) {
-        copy = { master: null, asking: null, askedAt: Number.NEGATIVE_INFINITY, reads: new Map() };
+        // (answered: its first ask has ended, either way; one asked again after that isn't the search beginning)
+        copy = { master: null, asking: null, askedAt: Number.NEGATIVE_INFINITY, reads: new Map(), answered: false };
         session.copies.set(type, copy);
       }
       if (copy.asking) return;
@@ -985,7 +1028,10 @@ const MorAdblock = (() => {
         copy.master = master;
         copy.reads.clear(); // (its playlists' addresses are the new list's)
       }, (error) => this.log(`Copy ${type} of ${session.channel} not had: ${error.message}`))
-        .finally(() => { copy.asking = null; });
+        .finally(() => {
+          copy.asking = null;
+          copy.answered = true;
+        });
     }
 
     // Each poll: the copies of the quality polled are read when due (every poll in a break, else every WARM_READ_MS).
@@ -1053,7 +1099,7 @@ const MorAdblock = (() => {
     // playing goes on while it stays free of it.
     async copyFor(session, url, now) {
       const variant = H.variantByUrl(session.variants, session.variantUrlFor(url));
-      if (!variant) return { copy: null, why: "the stream's list of qualities wasn't seen; loading the page again lets Mor use a copy" };
+      if (!variant) return { copy: null, why: LISTS_UNSEEN };
       const key = urlKey(variant.url);
       const breakStart = session.breakStartedAt == null ? now : session.breakStartedAt;
       const clean = (read) => read && read.playlist != null && read.cleanSince != null;
@@ -1061,8 +1107,10 @@ const MorAdblock = (() => {
       let type = session.serving.get(key) || null;
       if (type) {
         const copy = session.copies.get(type);
-        const read = copy && copy.reads.get(key);
-        if (read && read.work && !read.work.done) await this.within(read.work, COPY_WAIT_MS);
+        const pending = copy && copy.reads.get(key);
+        if (pending && pending.work && !pending.work.done) await this.within(pending.work, COPY_WAIT_MS);
+        // (read again: a read that failed twice meanwhile clears the copy's list and its reads)
+        const read = copy && session.copies.get(type) === copy ? copy.reads.get(key) : null;
         if (!clean(read)) {
           session.serving.delete(key);
           type = null;
@@ -1080,16 +1128,23 @@ const MorAdblock = (() => {
         return { copy: { playerType: type, playlist: read.playlist, url: read.url, resolution: read.resolution }, why: "" };
       }
       const copies = [...session.copies.values()];
-      if (copies.length === 0 || copies.every((c) => c.master == null)) {
-        return { copy: null, why: "no copy of the stream could be had from Twitch" };
-      }
       if (copies.some((c) => clean(c.reads.get(key)))) {
         return { copy: null, why: NOT_PROVEN_YET };
       }
-      if (copies.some((c) => c.master != null && !(c.reads.get(key) && c.reads.get(key).playlist != null))) {
+      // (some still on their first ask, or still to be asked for this stream: the search has only begun. One asked
+      // again later, after a failure, doesn't take back what the others have said.)
+      if (copies.some((c) => !c.answered)
+        || (this.prewarm && !session.standalone && copies.length < COPY_TYPES.length)) return { copy: null, why: STILL_CHECKED };
+      if (copies.length === 0 || copies.every((c) => c.master == null)) {
+        return { copy: null, why: NO_COPY_AT_ALL };
+      }
+      // (a read made but not answered yet; a copy without this quality, sound only say, has none and waits for nothing)
+      if (copies.some((c) => c.master != null && c.reads.has(key) && c.reads.get(key).playlist == null)) {
         return { copy: null, why: STILL_CHECKED };
       }
-      return { copy: null, why: "Twitch's copies of the stream have the ad as well" };
+      // (no copy has this quality at all: sound only, say)
+      if (!copies.some((c) => c.master != null && c.reads.has(key))) return { copy: null, why: NO_SUCH_QUALITY };
+      return { copy: null, why: COPIES_HAVE_AD };
     }
 
     // Whether the work ends within ms.
@@ -1163,7 +1218,7 @@ const MorAdblock = (() => {
     return BLOCKED_HOSTS.some((domain) => name === domain || name.endsWith("." + domain));
   }
 
-  return { Blocker, Session, COPY_TYPES, PROVEN_MS, WARM_READ_MS, COPY_WAIT_MS, adAtHead, streamBackTag, adAgainTags, withTagsAtFirstSegment, PROBLEMS, BLOCKED_HOSTS, BANNER_MS, PROBLEM_KEPT_MS, WATCHING, AD_PLAYED, BREAK_LEFT,
+  return { Blocker, Session, COPY_TYPES, PROVEN_MS, WARM_READ_MS, COPY_WAIT_MS, adAtHead, streamBackTag, adAgainTags, coverLine, SWITCHING, LINE_HELD_MS, withTagsAtFirstSegment, PROBLEMS, BLOCKED_HOSTS, BANNER_MS, PROBLEM_KEPT_MS, WATCHING, AD_PLAYED, BREAK_LEFT,
     BREAK_OVER, LAST_COVERED, isBlockedHost, isMasterPlaylist, isLiveMediaPlaylist, isPreview, tokenPlayerType, tokenRequestBody,
     parseToken, usherUrl, qualityLabel, typeParts, tokenHeaders, describeToken };
 })();

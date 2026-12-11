@@ -20,15 +20,15 @@ const AdBanner = (() => {
     .words { display: flex; flex-direction: column; align-items: center; gap: 0.6em; padding: 0 1.5em; }
     .time {
       color: #fff; text-align: center;
-      font: 500 clamp(13px, 2.6cqw, 34px)/1.3 Inter, "Roobert", "Helvetica Neue", Helvetica, Arial, sans-serif;
+      font: 500 clamp(13px, min(2.6cqw, 4.6cqh), 72px)/1.3 Inter, "Roobert", "Helvetica Neue", Helvetica, Arial, sans-serif;
       font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; user-select: none;
     }
     .why {
       color: rgba(255, 255, 255, 0.72); text-align: center; max-width: 46em;
-      font: 400 clamp(11px, 1.3cqw, 17px)/1.45 Inter, "Roobert", "Helvetica Neue", Helvetica, Arial, sans-serif;
-      -webkit-font-smoothing: antialiased; user-select: none;
+      font: 400 clamp(11px, min(1.3cqw, 2.3cqh), 36px)/1.45 Inter, "Roobert", "Helvetica Neue", Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased; user-select: none; text-wrap: balance; min-height: 1.45em;
     }
-    .why:empty { display: none; }
+    .why:empty { visibility: hidden; } /* (its room kept: the count doesn't move when it comes and goes) */
     .label {
       position: absolute; top: calc(var(--below, 0px) + clamp(6px, 1.2cqw, 14px)); left: clamp(6px, 1.2cqw, 14px);
       max-width: calc(100% - 2 * clamp(6px, 1.2cqw, 14px)); box-sizing: border-box;
@@ -67,13 +67,6 @@ const AdBanner = (() => {
   }
 
   // Why the player is black, under the time: Twitch put an ad into the stream, its player plays it, and Mor covers it.
-  const WHY = "Twitch put an ad into the stream here. Mor hides it and turns its sound off until Twitch's player has "
-    + "played it, or until a copy of the stream that has stayed free of the ad long enough can play in its place.";
-
-  function coverWhy() {
-    return WHY;
-  }
-
   // The cover's words: "Ad ends in 0:32" (left: ms) while the ad plays; with the player standing still, which way
   // (state: "paused" by the viewer, "stalled": Twitch's player loading or stuck on the ad), as the count stands with
   // it; "Ad ending" when the count has run out before Twitch's player said the ad is over; and, with the break's
@@ -178,7 +171,7 @@ const AdBanner = (() => {
     }
   }
 
-  return { Banner, textAt, coverText, coverWhy, twitchLeft, typing, hotkey, COVER_STOPS, COVER_KEYS };
+  return { Banner, textAt, coverText, twitchLeft, typing, hotkey, COVER_STOPS, COVER_KEYS };
 })();
 
 if (typeof module !== "undefined") module.exports = AdBanner;

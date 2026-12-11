@@ -603,7 +603,7 @@ test("the ad blocker: a playlist without ads goes to the player as Twitch sent i
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   assert.strictEqual(state.adblockOn, true); // on from the start
   assert.strictEqual(state.ads.activity, "No ads so far");
-  same(port.sent.filter((x) => x.type === "ads").at(-1), { type: "ads", on: true, banner: null, until: 0 });
+  same(port.sent.filter((x) => x.type === "ads").at(-1), { type: "ads", on: true, banner: null, until: 0, cover: null });
 });
 
 test("the ad blocker: an ad goes to the player covered until a copy is proven free of it, then the copy plays and the player says so", async () => {
@@ -630,12 +630,19 @@ test("the ad blocker: no ad-free stream to be had is said in the hub, and the ad
   const { m } = await watching();
   m.fetch = async () => ({ status: 403, text: async () => "no" });
   await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
+  // (Twitch refuses every copy: asked, and refused, before the break)
+  await vm.runInContext(`(async () => {
+    const b = blockers.get(1);
+    const s = [...new Set(b.sessionsByVariant.values())].find((x) => !x.standalone);
+    for (const t of MorAdblock.COPY_TYPES) b.askCopy(s, t, Date.now());
+    await Promise.all([...s.copies.values()].map((c) => c.asking));
+  })()`, m.context);
   const served = await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llaa", true));
   assert.ok(served.includes("/ads/") && served.includes(Playlists.segment("n", 103)), served);
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   const [short, story] = state.ads.problem.split(" | ");
-  assert.strictEqual(short, "No ad-free copy");
-  assert.match(story, /no copy of the stream could be had from Twitch/);
+  assert.strictEqual(short, "No ad-free feed");
+  assert.match(story, /no other feed of the stream could be had from Twitch/);
 });
 
 test("the ad blocker: what isn't a playlist, Mor's own asks and other files are left alone", async () => {
@@ -681,7 +688,7 @@ test("the ad blocker: switched off, nothing is looked at or refused; the switch 
   assert.strictEqual(state.ads, null);
   assert.strictEqual(m.stored.adblock, false);
   same(m.reloaded, [1]);
-  same(port.sent.filter((x) => x.type === "ads").at(-1), { type: "ads", on: false, banner: null, until: 0 }); // its banner goes
+  same(port.sent.filter((x) => x.type === "ads").at(-1), { type: "ads", on: false, banner: null, until: 0, cover: null }); // its banner goes
   assert.strictEqual(m.playlist(1, OWN_1080), null);
   same(m.browser.webRequest.onBeforeRequest.listeners[3]({ url: "https://edge.ads.twitch.tv/ads", tabId: 1 }), {});
   const filters = m.filters.length;

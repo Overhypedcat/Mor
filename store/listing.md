@@ -35,7 +35,7 @@ Mor's toolbar button says what each feature is doing and, when something goes wr
 The music remover and the 1440p unlock work through a small helper program on your PC (Windows 10 and 11), which Firefox starts only while Mor needs it. It has no window and stops when you leave Twitch or close Firefox. Install it once: download Mor from https://github.com/Overhypedcat/Mor/releases/latest (Source code zip), unzip it, and double-click Install Mor.cmd. Mor's toolbar button shows these steps when the helper is missing. The ad blocker works without it.
 
 **Heads-up**
-- The first 10 seconds of every break are covered, and a whole break is covered when Twitch has no ad-free copy; under the cover nothing on the player can be clicked, and Mor's toolbar button says why no copy was used. When Twitch changes how it delivers ads, some can get through until Mor is updated.
+- The first 10 seconds of every break are covered, and a whole break is covered when Twitch has no ad-free feed; the cover says where the search for one stands, nothing on the player under it can be clicked, and Mor's toolbar button says why no feed was used. When Twitch changes how it delivers ads, some can get through until Mor is updated.
 - Some songs won't be removed: niche songs Shazam doesn't know, or versions YouTube doesn't have (remixes, sped-up or live versions). Mor says so when it happens.
 - Loud music can leave faint traces, since Twitch re-encodes each stream's sound.
 - Your antivirus may flag the helper as unknown the first time (a false positive): it's built on your PC when you install it. The full source is on GitHub.

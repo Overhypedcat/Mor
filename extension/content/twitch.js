@@ -669,6 +669,7 @@
     const v = mark ? adV : text ? watchedVideo() : null;
     const container = v && (v.closest(".video-player__container") || v.parentElement);
     let time = null;
+    let state = null;
     if (mark) {
       const label = twitchCount(container);
       // (Twitch's label at 0:00 before its count began isn't the end: the end is its player's word, the mark going)
@@ -683,14 +684,16 @@
       const at = v.currentTime;
       const movedAt = !same || covering.at !== at || v.paused ? now : covering.movedAt;
       covering = { video: v, since: mark.since, value, at, movedAt };
-      const state = v.paused && v.readyState >= 3 && !mark.reloading ? "paused"
+      state = v.paused && v.readyState >= 3 && !mark.reloading ? "paused"
         : mark.reloading || v.paused || now - movedAt >= STALLED_MS ? "stalled" : "playing";
       time = AdBanner.coverText(value != null ? value * 1000 : null, state);
     } else if (covering) {
       noteCover(ads && ads.on ? "Ad over on Twitch's player: cover off" : "Ad blocker off: cover off");
       covering = null;
     }
-    banner.cover(container, time, time != null ? AdBanner.coverWhy() : "");
+    // (under the count: where the search for an ad-free feed stands, as the background tells it)
+    // (not while the viewer has paused it: nothing is searched then)
+    banner.cover(container, time, time != null && ads && ads.cover && state !== "paused" ? ads.cover : "");
     shielded = time != null ? container : null;
     if ((time != null) !== covered) {
       covered = time != null;

@@ -729,7 +729,12 @@ test("an ad Twitch's player plays is covered black on that player, its sound off
   mark(t, stream, { left: 27 });
   assert.strictEqual(t.banners[0].coverOn, stream.closest());
   assert.strictEqual(t.banners[0].time, "Ad ends in 0:27");
-  assert.match(t.banners[0].why, /Mor hides it and turns its sound off/);
+  assert.strictEqual(t.banners[0].why, "", "nothing told of the search yet: the count alone");
+  await t.say({ ...on, cover: "Waiting for an ad-free feed" });
+  assert.strictEqual(t.banners[0].why, "Waiting for an ad-free feed", "under the count: the search as the background tells it");
+  await t.say({ ...on, cover: "No ad-free feed found: Twitch's copies have the ad too" });
+  assert.strictEqual(t.banners[0].why, "No ad-free feed found: Twitch's copies have the ad too");
+  await t.say(on);
   assert.strictEqual(t.banners[0].text, null, "no label under the cover");
   assert.strictEqual(stream.muted, true);
   assert.ok(t.notes.some((n) => n.text === "Ad on Twitch's player (midroll, 2 ads): covered"));
