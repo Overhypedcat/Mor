@@ -21,6 +21,15 @@ When the ad blocker changes, or a log shows something new, this file is updated 
 - A playlist keeps working well past the `expires` its token states (seen at 41 minutes; tokens state 20 minutes or
   12 hours).
   Seen: Mor's log, 2026-12-10.
+- Logged-out feeds (site and picture-by-picture as Android, autoplay) asked 3-4 s into a pre-roll had the ad on their
+  first read.
+  Seen: Mor's log, 2026-12-12, honeypuu and neekodonna (2 of 2 pre-rolls).
+- Logged-out feeds asked well before a mid-roll were free of it when the break began, had the ad 4-8 s into it, and
+  in the breaks followed to their end did not come back clean.
+  Seen: Mor's logs, 2026-12-11 (2.1.x, 8 of 9 breaks) and 2026-12-12 (drututt, 53 s).
+- Logged-in feeds asked from the web (the web client id with the viewer's login), every player type, had the ad
+  from their first read at nearly every break (any of them read clean 6 times in two days).
+  Seen: Mor's logs, 2026-12-10 and 2026-12-11.
 
 ## How an ad is put into a stream
 

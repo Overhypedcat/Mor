@@ -426,6 +426,14 @@ test("ad segments and markers are taken out", () => {
   assert.ok(stitcher.rewriting);
 });
 
+test("a playlist of only segments the player had, older than its newest, gets the last playlist again", () => {
+  const { process } = stitching();
+  process(Playlists.media("n", 100, "llll", false), NATIVE);
+  const last = process(Playlists.media("n", 102, "llaa", true), NATIVE);
+  const out = process(Playlists.media("n", 101, "llaa", true), NATIVE); // (a window that went back a segment)
+  assert.strictEqual(out, last, "never one that goes backwards");
+});
+
 test("live content after ads continues the sequence", () => {
   const { process } = stitching();
   process(Playlists.media("n", 100, "llll", false), NATIVE);

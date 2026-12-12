@@ -28,12 +28,12 @@ FrankerFaceZ.
   the count its player keeps of the ad it plays, so it stands still when the player does and never jumps. The cover
   and the muting come off when Twitch's player says the stream is back.
 - Mor keeps other feeds of the stream ready, asked from Twitch the way its Android and small players ask, logged
-  out. During a break it checks them every two seconds. A feed that has stayed free of the ad for 10 seconds of the
-  break plays in the ad's place, and Twitch's player is told the ad is over, so the cover comes off and the stream
-  plays on. A feed is only trusted after those 10 seconds: Twitch often puts the ad into its other feeds a few
-  seconds later. So the first 10 seconds of every break are covered. Under the time, the cover says where the
-  search stands: "Looking for an ad-free feed", "Ad-free feed found, checking it stays ad-free", "Ad-free feed
-  found, switching to it", "No ad-free feed yet: Twitch's other feeds have the ad too", "Couldn't get an ad-free
+  out. During a break it checks them every two seconds. As soon as a feed is read free of the ad in the
+  break, it plays in the ad's place, and Twitch's player is told the ad is over, so the cover comes off and the
+  stream plays on. Twitch often puts the ad into its other feeds a few seconds into a break: then the feed is
+  dropped, Twitch's own ad goes on under the cover, and another clean feed takes over if there is one. Under the
+  time, the cover says where the search stands: "Looking for an ad-free feed", "Ad-free feed found, checking it",
+  "Ad-free feed found, switching to it", "No ad-free feed yet: Twitch's other feeds have the ad too", "Couldn't get an ad-free
   feed from Twitch", "No ad-free feed in this quality" (sound only, say), or "No ad-free feed: reload the page to
   look for one".
 - A small label at the top left of the player says "Blocking ads (720p)" while a feed plays in the ad's place, with
@@ -144,10 +144,11 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    events its own ad countdown is built on): when the player starts an ad, it marks the player's video with the ad's
    time left, and the page covers that video and turns its sound off; when the player says the stream is back, the
    mark goes and so does the cover.
-5. During the break the copies are read every two seconds. A copy whose playlist has had no ad for 10 seconds of the
+5. During the break the copies are read every two seconds. A copy whose playlist is read without the ad during the
    break plays in the ad's place: the player gets its pieces, numbered on from the ones it already has, so it plays on
    without a restart, and the first of them carries Twitch's own "stream is back" marker, which ends the player's ad
-   (and the cover). A copy that turns into an ad is never used; the ad plays on, covered.
+   (and the cover). A copy that turns into an ad is dropped at once: Twitch's own ad goes on, announced to its player
+   again, so the cover comes back.
 6. Two playlists in a row without ad pieces end the break: the player gets Twitch's own playlist again, shifted to
    the numbers it has reached. When a copy played, the page pauses Twitch's player and plays it again at once (unless
    you paused it), so its sound is in step with its picture without a new session.

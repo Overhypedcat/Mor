@@ -384,6 +384,15 @@ const MorHls = (() => {
   // is marked where the source changes or ads were cut out. Segments of a new source that aren't newer than what
   // was already served are skipped, so a switch doesn't play anything twice. Until the first ad, Twitch's playlist
   // goes through untouched.
+  // A tag's START-DATE written as SEGMENT_DATE is dated at the segment it is put before, once that is known: a
+  // marker dated earlier than its segment fires while the player still plays what comes before it (an ad shown
+  // uncovered for a segment), one dated later fires late.
+  const SEGMENT_DATE = "@mor-segment-date@";
+  function datedAt(tags, time) {
+    if (!tags.includes(SEGMENT_DATE)) return tags;
+    const iso = new Date(Number.isFinite(time) && time !== UNKNOWN_TIME ? time : Date.now()).toISOString();
+    return tags.split(SEGMENT_DATE).join(iso);
+  }
   class Stitcher {
     // numbering: Twitch's numbers to the player's, shared by every quality of a stream ({sequenceOffset,
     // discontinuityOffset}): a break cut on one quality moves them for all, so a switch of quality lands on the
@@ -395,6 +404,7 @@ const MorHls = (() => {
       this.seenAdUris = new Set();
       this.extraTags = new Map(); // number -> tag lines put before that segment (process: firstTag, carried ad markers)
       this.pendingTags = []; // ...waiting for the next new segment
+      this.lastNewestSequence = -1; // the newest segment number of the last playlist handed out
       this.carriedTags = new Set(); // ad marker lines already carried to a later segment (each goes once)
       this.rewriting = false;
       this.nextSequence = null;
@@ -498,6 +508,12 @@ const MorHls = (() => {
     // Takes back tags still waiting for a new segment that match (a "stream is back" marker meant for a copy's first
     // segment, when the ad goes to the player again instead).
     // -> how many were taken back.
+    // An ad's own markers in text are not carried to a later segment: Mor announces that ad itself, dated at the
+    // segment it is put on (theirs would be dated at the break's start, long played).
+    forgetAdTags(text) {
+      for (const line of lines(text)) if (isAdTagLine(line)) this.carriedTags.add(line);
+    }
+
     dropPending(match) {
       const before = this.pendingTags.length;
       this.pendingTags = this.pendingTags.filter((tag) => !match(tag));
@@ -517,6 +533,7 @@ const MorHls = (() => {
       let window = [];
       let windowSequences = [];
       let reachedLastSegment = false;
+      let numbered = false; // a segment the player hasn't had got its number this poll
       const count = playlist.segments.length;
       for (let i = 0; i < count; i++) {
         const segment = playlist.segments[i];
@@ -551,9 +568,10 @@ const MorHls = (() => {
             continue;
           }
           sequence = this.nextSequence++;
+          numbered = true;
           this.sequenceByUri.set(segment.uri, sequence);
           if (this.pendingTags.length > 0) {
-            this.extraTags.set(sequence, this.pendingTags.join("\n"));
+            this.extraTags.set(sequence, datedAt(this.pendingTags.join("\n"), segment.programDateTime));
             this.pendingTags = [];
           }
           // (let through from behind: a jump in the picture)
@@ -583,6 +601,9 @@ const MorHls = (() => {
         windowSequences = windowSequences.slice(start);
       }
       this.forgetOldSegments();
+      // (only segments it already had, older than its newest: the last playlist again, never one that goes backwards)
+      if (window.length > 0 && !numbered && this.lastOutput !== null
+        && windowSequences[windowSequences.length - 1] < this.lastNewestSequence) return this.lastOutput;
       if (window.length === 0) {
         // Nothing new to play yet: the last playlist again, so the player keeps waiting. Only polls where live
         // content was held back by the time check count, not polls of nothing but ads.
@@ -596,6 +617,7 @@ const MorHls = (() => {
       // new segments from the next playlist, and one slow playlist empties its buffer: a stall).
       const keepPrefetch = !adSegments && reachedLastSegment && !breakAhead(text, newestTime(playlist));
       this.lastOutput = this.render(playlist, window, windowSequences, keepPrefetch, keepAds);
+      this.lastNewestSequence = windowSequences[windowSequences.length - 1];
       return this.lastOutput;
     }
 
@@ -739,7 +761,7 @@ const MorHls = (() => {
     return out;
   }
 
-  return { UNKNOWN_TIME, NATIVE, HAND_BACK_MAX_WAITS, MAX_REMEMBERED_SEGMENTS, lines, attributes, urlKey, resolve,
+  return { SEGMENT_DATE, datedAt, UNKNOWN_TIME, NATIVE, HAND_BACK_MAX_WAITS, MAX_REMEMBERED_SEGMENTS, lines, attributes, urlKey, resolve,
     hasAdTags, hasStitchedAdTags, breakAhead, isTriggerLine, isAdTagLine, isPrefetchTag, isTrailerTag, withoutAdTags,
     suspiciousMarkers, hasAdWord, isAdSegmentUrl, isPlaceholderUrl, parseTime, parseMedia, hasAdSegments, hasAds,
     parseMaster, variantByUrl, closestVariant, shifted, newestTime, Stitcher, fakeAd, FAKE_AD_ID };

@@ -4,14 +4,16 @@
 //   - Ad markers only (a slot Twitch's page fills itself): the markers are taken out, so the player shows no ad there.
 //   - An ad stitched into the stream (a break: the playlist's newest segment is an ad): handed on as Twitch sent it,
 //     its markers kept, so Twitch's own player knows it plays an ad (the page covers it while it says so:
-//     content/ad-state.js, content/twitch.js), unless a copy of the stream, asked for as another player, has stayed
-//     free of the ad for PROVEN_MS of the break: then that copy plays in its place, stitched on with continuous
-//     numbering and marked as the stream being back, until the break is over.
+//     content/ad-state.js, content/twitch.js), unless a copy of the stream, asked for as another player, was read free
+//     of the ad during the break: then that copy plays in its place at once, stitched on with continuous numbering
+//     and marked as the stream being back, while it stays free of it (user, 2026-12-12: 2.2.0 waited for 10 s clean
+//     first, and as copies get the ad 4-8 s in, it never played one; "at least it felt like sometimes it did
+//     something"). A copy that gets the ad is dropped: Twitch's own ad goes on, announced to its player again.
 // Copies come from a few player types asked for logged out as the stream loads and read every WARM_READ_MS from then
 // on, every poll during a break. Nothing is cut out, held back or frozen: a stream that stands still on a cut ad makes
 // Twitch's player reload itself into a fresh pre-roll, and a copy that turns into an ad mid-break hands the player an
 // ad on a clock thousands of seconds off the stream's (it stalls). (Measured in the user's logs, December 2026: copies
-// were clean for 4-8 s into a break, then had the ad as well.)
+// were clean for 4-8 s into a break, then had the ad as well. Its ad is never used: Twitch's own goes on instead.)
 // One Blocker per tab. No browser APIs here: the requests, the clock and the timers are handed in.
 "use strict";
 
@@ -23,7 +25,9 @@ const MorAdblock = (() => {
   // of its own: Purple AdBlock measured logged-out Android asks clean where every logged-in one had the ad; site is
   // the full quality, picture-by-picture and autoplay 360p).
   const COPY_TYPES = ["site@android~anon", "picture-by-picture@android~anon", "autoplay~anon"];
-  const PROVEN_MS = 10000; // a copy free of the ad for this long into a break plays in its place
+  // A copy read free of the ad this long into a break plays in its place: 0, a read made during the break (one from
+  // before it says nothing of the break's ad). Was 10 s in 2.2.0 (see the top).
+  const PROVEN_MS = 0;
   const WARM_READ_MS = 20000; // a copy is read this often outside breaks (its own pre-roll goes by unseen)
   const COPY_WAIT_MS = 1000; // how long a poll in a break waits for the copy it plays to be read afresh
   const COPY_READ_FAILURES = 2; // reads in a row a copy may fail before its token is asked for afresh
@@ -76,7 +80,7 @@ const MorAdblock = (() => {
   const AD_PLAYED = "Ad covered"; // (an ad Twitch's player played, under Mor's cover: lib/shared.js says it so too)
   const BREAK_OVER = "Ad break over";
   // (the viewer's word for a copy of the stream is "feed": the cover, the hub and the problems say it so)
-  const NOT_PROVEN_YET = `no feed has been free of the ad for ${PROVEN_MS / 1000} s of the break yet`;
+  const NOT_PROVEN_YET = "no feed has been read free of the ad in this break yet";
   const STILL_CHECKED = "Twitch's other feeds of the stream are still being checked";
   const COPY_WAITING = [NOT_PROVEN_YET, STILL_CHECKED];
   const NO_COPY_AT_ALL = "no other feed of the stream could be had from Twitch";
@@ -89,7 +93,7 @@ const MorAdblock = (() => {
   // The cover's second line: where the search for an ad-free feed stands, in a few words (why: copyFor's).
   function coverLine(why) {
     if (why === STILL_CHECKED) return "Looking for an ad-free feed";
-    if (why === NOT_PROVEN_YET) return "Ad-free feed found, checking it stays ad-free";
+    if (why === NOT_PROVEN_YET) return "Ad-free feed found, checking it";
     if (why === COPIES_HAVE_AD) return "No ad-free feed yet: Twitch's other feeds have the ad too";
     if (why === NO_COPY_AT_ALL) return "Couldn't get an ad-free feed from Twitch";
     if (why === NO_SUCH_QUALITY) return "No ad-free feed in this quality";
@@ -112,10 +116,11 @@ const MorAdblock = (() => {
   // The tag that tells Twitch's player the stream is back after its ad (it ends its ad state, as Twitch's own
   // playlist does at a break's end), put on a copy's first segment when it takes over from an ad the player had.
   let streamBackNumber = 0;
+  // (at: ms, or H.SEGMENT_DATE: dated at the segment it is put before)
   function streamBackTag(at) {
-    const time = Number.isFinite(at) ? at : Date.now();
+    const date = at === H.SEGMENT_DATE ? at : new Date(Number.isFinite(at) ? at : Date.now()).toISOString();
     return `#EXT-X-DATERANGE:ID="mor-stream-back-${++streamBackNumber}",CLASS="twitch-stream-source",`
-      + `START-DATE="${new Date(time).toISOString()}",X-TV-TWITCH-STREAM-SOURCE="live"`;
+      + `START-DATE="${date}",X-TV-TWITCH-STREAM-SOURCE="live"`;
   }
 
   const isStreamBack = (tag) => tag.includes('CLASS="twitch-stream-source"') && tag.includes('X-TV-TWITCH-STREAM-SOURCE="live"');
@@ -128,13 +133,16 @@ const MorAdblock = (() => {
     const lines = text.split("\n");
     const first = lines.findIndex((line) => line.startsWith("#EXTINF") || line.startsWith("#EXT-X-PROGRAM-DATE-TIME"));
     if (first < 0) return text;
-    lines.splice(first, 0, tags);
+    const segment = H.parseMedia(text).segments[0];
+    lines.splice(first, 0, H.datedAt(tags, segment ? segment.programDateTime : H.UNKNOWN_TIME));
     return lines.join("\n");
   }
 
   // (elapsedS: how long the break has gone on: the length of the break left goes with it)
-  function adAgainTags(text, at, elapsedS = 0) {
-    const time = new Date(Number.isFinite(at) ? at : Date.now()).toISOString();
+  // (at: ms, or H.SEGMENT_DATE: dated at the segment it is put before)
+  // (podS: the break's length seen earlier, for a window whose newest stitched-ad marker doesn't carry it)
+  function adAgainTags(text, at, elapsedS = 0, podS = null) {
+    const time = at === H.SEGMENT_DATE ? at : new Date(Number.isFinite(at) ? at : Date.now()).toISOString();
     const lines = H.lines(text).filter((line) => line.startsWith("#EXT-X-DATERANGE"));
     const newest = (cls) => lines.filter((line) => line.includes(`CLASS="${cls}"`)
       && (cls !== "twitch-stream-source" || !line.includes('X-TV-TWITCH-STREAM-SOURCE="live"'))).at(-1);
@@ -142,7 +150,9 @@ const MorAdblock = (() => {
     const renamed = [newest("twitch-stitched-ad"), newest("twitch-stream-source")].filter(Boolean)
       .map((line) => line.replace(/ID="([^"]*)"/, `ID="$1-mor-again-${n}"`).replace(/START-DATE="[^"]*"/, `START-DATE="${time}"`)
         .replace(/X-TV-TWITCH-AD-POD-FILLED-DURATION="([\d.]+)"/, (all, filled) =>
-          `X-TV-TWITCH-AD-POD-FILLED-DURATION="${Math.max(1, Math.round(Number(filled) - elapsedS))}"`));
+          `X-TV-TWITCH-AD-POD-FILLED-DURATION="${Math.max(1, Math.round(Number(filled) - elapsedS))}"`))
+      .map((line) => !line.includes('CLASS="twitch-stitched-ad"') || line.includes("X-TV-TWITCH-AD-POD-FILLED-DURATION")
+        || !(podS > 0) ? line : `${line},X-TV-TWITCH-AD-POD-FILLED-DURATION="${Math.max(1, Math.round(podS - elapsedS))}"`);
     return renamed.length > 0 && renamed[0].includes("twitch-stitched-ad") ? renamed.join("\n") : null;
   }
 
@@ -327,12 +337,17 @@ const MorAdblock = (() => {
       this.quiet = false; // standalone and not the stream watched: it shows no banner
       this.inAdBreak = false;
       this.copyServed = false; // a copy played in this break (Twitch's player is paused and played at its end)
+      this.onCopy = false; // the break's newest poll went out as a copy (it ends blocked, not covered)
       // In this break, on any quality: an ad went to Twitch's player (its player is in its ad state), and the player
       // was told the stream is back on a copy since.
       this.adServed = false;
       this.markedBack = false;
-      this.backAt = null; // the stream-back marker's date (ms)
       this.againTags = null; // the ad announced again, put on each playlist of a quality not stitched until the break ends
+      this.podS = null; // the break's length (s) from Twitch's markers, once seen
+      this.againDated = null; // {tags: againTags, dated: those tags dated, for a quality not stitched}
+      this.againPlaced = false; // the ad announced again is on a segment given to the player (on some quality)
+      this.adMarkers = null; // the break's newest ad marker lines
+      this.podStart = null; // the break's pod marker's START-DATE (ms)
       this.lastSeen = now;
       this.loadedAt = now;
       this.lastVariantUrl = null; // the quality polled most recently
@@ -409,10 +424,15 @@ const MorAdblock = (() => {
       this.said = null;
       this.serving.clear();
       this.breakStartedAt = null;
+      this.onCopy = false;
       this.adServed = false;
       this.markedBack = false;
-      this.backAt = null;
       this.againTags = null;
+      this.podS = null;
+      this.againDated = null;
+      this.againPlaced = false;
+      this.adMarkers = null;
+      this.podStart = null;
     }
   }
 
@@ -780,7 +800,7 @@ const MorAdblock = (() => {
         const now = this.clock();
         const inBreak = adAtHead(playlist) || session.qualityFor(url).swappingAds;
         this.readCopies(session, url, now, inBreak);
-        if (adAtHead(playlist)) ({ copy, why } = await this.copyFor(session, url, now));
+        if (adAtHead(playlist)) ({ copy, why } = await this.copyFor(session, url, now, session.stitcherFor(url).lastProgramDateTime));
       }
       const wasLabelled = this.labelled;
       if (!session.quiet) this.labelled = false;
@@ -824,10 +844,23 @@ const MorAdblock = (() => {
           quality.swappingAds = true;
           if (session.breakStartedAt == null) {
             session.breakStartedAt = now;
+            // (the break's length from its newest marker that has one, the last break's markers being older: an ad
+            // announced again later carries what's left)
+            const pods = H.lines(body).filter((line) => line.startsWith("#EXT-X-DATERANGE")
+              && /X-TV-TWITCH-AD-POD-FILLED-DURATION="[\d.]+"/.test(line));
+            const pod = pods.at(-1);
+            session.podS = pod ? Number(/X-TV-TWITCH-AD-POD-FILLED-DURATION="([\d.]+)"/.exec(pod)[1]) : null;
+            // (the pod's start, by its marker: what's left is counted from there, not from when Mor first saw it)
+            const start = pod && /START-DATE="([^"]+)"/.exec(pod);
+            session.podStart = start ? H.parseTime(start[1]) : null;
             this.log(`Ad break on ${session.channel}`);
           }
         }
         quality.cleanPolls = 0;
+        // (the break's newest ad markers, kept: an ad announced again after they left the window is built from them)
+        const markers = H.lines(body).filter((line) => line.startsWith("#EXT-X-DATERANGE")
+          && (line.includes('CLASS="twitch-stitched-ad"') || line.includes('CLASS="twitch-stream-source"') && !isStreamBack(line)));
+        if (markers.some((line) => line.includes('CLASS="twitch-stitched-ad"'))) session.adMarkers = markers;
         if (copy) {
           if (loud) {
             this.labelled = true;
@@ -836,15 +869,17 @@ const MorAdblock = (() => {
           }
           this.say(session, `Playing ${copy.playerType} ${copy.resolution} in the ad's place`, ` on ${session.channel}`);
           session.copyServed = true; // (the player is paused and played when the break is over: restartPlayer)
+          session.onCopy = true;
           if (loud && this.problems.delete("backups")) this.changed();
           if (loud && this.adPlayed) this.setCoverLine(SWITCHING); // (the cover stays until Twitch's player ends its ad)
-          // (an ad the player had already: Twitch's player is told the stream is back, so it ends its ad state)
-          const backAt = H.newestTime(H.parseMedia(copy.playlist));
-          const back = session.adServed && !session.markedBack ? streamBackTag(backAt) : null;
-          if (back) {
-            session.markedBack = true;
-            session.backAt = Number.isFinite(backAt) ? backAt : now;
-          }
+          // (an ad the player had already: Twitch's player is told the stream is back, so it ends its ad state; dated
+          // at the copy's first segment it gets, so it fires when that plays, not on an ad segment before it)
+          // (an ad announced again whose markers haven't reached a segment yet is taken back: the player never left
+          // the stream, so it isn't told the stream is back either)
+          // (taken back only if no quality has put it on a segment yet: then the player has it, and is told the stream is back)
+          if (stitcher.dropPending((tag) => /-mor-again-\d+"/.test(tag)) > 0 && !session.againPlaced) session.markedBack = true;
+          const back = session.adServed && !session.markedBack ? streamBackTag(H.SEGMENT_DATE) : null;
+          if (back) session.markedBack = true;
           session.againTags = null;
           return stitcher.process(H.parseMedia(copy.playlist, copy.url), copy.playlist, `copy:${copy.playerType}`, false, back);
         }
@@ -855,23 +890,71 @@ const MorAdblock = (() => {
         if (stitcher.dropPending(isStreamBack) > 0) session.markedBack = false;
         // Told the stream was back on a copy, Twitch's player has left its ad state: the ad is announced to it again,
         // under new ids (one it has had already wouldn't start an ad), with what's left of the break.
-        const elapsedS = session.breakStartedAt == null ? 0 : (now - session.breakStartedAt) / 1000;
-        // (dated at the first ad piece after the stream-back: the ad's pieces from there on are covered)
-        const firstAd = playlist.segments.find((s) => s.ad && s.programDateTime !== H.UNKNOWN_TIME
-          && (session.backAt == null || s.programDateTime > session.backAt));
-        const again = session.markedBack
-          ? adAgainTags(body, firstAd ? firstAd.programDateTime : H.newestTime(playlist), elapsedS) : null;
-        if (again) session.againTags = again;
+        // (the first segment the player hasn't had: Mor's markers go on it)
+        const firstNewIndex = stitcher.rewriting
+          ? playlist.segments.findIndex((segment) => segment.programDateTime > stitcher.lastProgramDateTime) : -1;
+        const firstNew = firstNewIndex >= 0 ? playlist.segments[firstNewIndex] : null;
+        const elapsedS = firstNew && Number.isFinite(session.podStart) && Number.isFinite(firstNew.programDateTime)
+          ? Math.max(0, (firstNew.programDateTime - session.podStart) / 1000)
+          : session.breakStartedAt == null ? 0 : (now - session.breakStartedAt) / 1000;
+        // (dated at the ad segment it is put before: the cover comes back when that plays, not while the copy does)
+        // (a copy that played from the break's first poll on, Twitch's player never having had the ad: the ad is
+        // announced the same way)
+        let announce = session.markedBack || (session.onCopy && !session.adServed);
+        // (the newest ad's own marker on a segment the player hasn't had: it arrives as Twitch dated it, which starts
+        // that ad when it plays; announcing it again too would start it twice)
+        // (only when it is on the very first new segment: ad segments before it would otherwise reach the player with
+        // no marker, uncovered)
+        const ownMarkerComes = firstNew != null && firstNew.tags.some((tag) => tag.includes('CLASS="twitch-stitched-ad"'));
+        if (announce && ownMarkerComes) {
+          stitcher.forgetAdTags(body);
+          announce = false;
+        }
+        // (built from the break's markers seen before when this window has none left)
+        // (from the markers up to the first new segment: the ad playing there, not a later one of the pod, whose own
+        // marker follows and carries its count on)
+        const upTo = firstNew ? playlist.segments.slice(0, firstNewIndex + 1).flatMap((segment) => segment.tags).join("\n") : body;
+        const source = upTo.includes('CLASS="twitch-stitched-ad"') ? upTo : `${upTo}\n${(session.adMarkers || []).join("\n")}`;
+        const again = announce ? adAgainTags(source, H.SEGMENT_DATE, elapsedS, session.podS) : null;
+        if (again) {
+          session.againTags = again;
+          session.againDated = null;
+          session.againPlaced = false;
+        }
         session.adServed = true;
         session.markedBack = false;
+        session.onCopy = false;
         if (loud) this.adGotThrough(session, why);
         this.say(session, stitcher.rewriting ? "The copy got the ad as well: the ad plays, covered"
           : "The ad plays, covered", ` on ${session.channel}${why ? ` (${why})` : ""}`);
-        if (stitcher.rewriting) return stitcher.process(playlist, body, H.NATIVE, true, again);
+        if (stitcher.rewriting) {
+          // (another quality, stitched as well, polled after the ad was announced again on the first: it's told too)
+          const tags = again || (session.againTags && stitcher.againGiven !== session.againTags ? session.againTags : null);
+          stitcher.againGiven = session.againTags;
+          // (the markers of the ad segments the copy stood in for are not carried on: dated in the past, they would
+          // start the player's ad while the copy's last segments still play; Mor's, dated at their segment, do)
+          if (tags) stitcher.forgetAdTags(body);
+          const out = stitcher.process(playlist, body, H.NATIVE, true, tags);
+          // (placed: on a segment of this quality, now or on an earlier poll)
+          if (session.againTags && stitcher.againGiven === session.againTags
+            && !stitcher.pendingTags.some((tag) => tag.includes("-mor-again-"))) session.againPlaced = true;
+          return out;
+        }
         // (a quality the player moved to in the break: its playlist as Twitch sent it, the ad announced again on it)
         const passed = stitcher.passThrough(playlist, body, true);
-        return session.againTags ? withTagsAtFirstSegment(passed, session.againTags) : passed;
+        if (!session.againTags) return passed;
+        session.againPlaced = true;
+        // (dated once, at the first segment it went on: the same ids keep the same date)
+        if (session.againDated == null || session.againDated.tags !== session.againTags) {
+          const first = playlist.segments[0];
+          session.againDated = { tags: session.againTags,
+            dated: H.datedAt(session.againTags, first ? first.programDateTime : H.UNKNOWN_TIME) };
+        }
+        return withTagsAtFirstSegment(passed, session.againDated.dated);
       }
+      // (an ad announced again that hasn't reached a segment yet is taken back: the ad segments it was for are cut,
+      // and on a live segment it would cover the stream; if the ad comes back, it is announced again then)
+      if (stitcher.dropPending((tag) => /-mor-again-\d+"/.test(tag)) > 0 && !session.againPlaced) session.markedBack = true;
       // The newest segment isn't an ad: the ad (if one is still in the window) is behind the stream, played or
       // passed by. The break ends after two such polls in a row, so a single clean window between two ads doesn't
       // end it and start it again moments later.
@@ -879,7 +962,7 @@ const MorAdblock = (() => {
         const output = stitcher.rewriting ? stitcher.process(playlist, body, H.NATIVE)
           : stitcher.passThrough(playlist, body, H.hasAdSegments(playlist));
         // (another quality still in the break, polled moments ago, keeps it open)
-        const copied = session.copyServed;
+        const copied = session.onCopy; // (blocked: it ended on a copy; one that got the ad ended covered)
         if (++quality.cleanPolls >= 2 && session.endAdSwap(url, now)) {
           this.log(`Ad break over on ${session.channel}`);
           if (loud) this.breakOver(copied);
@@ -887,10 +970,11 @@ const MorAdblock = (() => {
         }
         return output;
       }
+      const onCopy = session.onCopy;
       if (session.endLeftBreaks(now, url)) {
         // The player switched to this (clean) quality during the break and left the other one.
         this.log(`Ad break over on ${session.channel} (quality changed)`);
-        if (loud) this.breakOver(session.copyServed);
+        if (loud) this.breakOver(onCopy);
         this.afterBreak(session, loud, now);
       }
       const covered = this.adPlayed ? this.coverSession : null;
@@ -901,8 +985,9 @@ const MorAdblock = (() => {
         this.log(`Ad break over on ${session.channel} (the player started the stream again)`);
         covered.inAdBreak = false;
         for (const state of covered.qualities.values()) state.swappingAds = false;
+        const copiedThen = covered.onCopy;
         covered.resetAfterBreak(null, now);
-        this.breakOver(covered.copyServed);
+        this.breakOver(copiedThen);
         covered.copyServed = false;
       }
       const held = this.banner ? this.bannerSession : null;
@@ -1082,6 +1167,7 @@ const MorAdblock = (() => {
           return;
         }
         read.failures = 0;
+        read.okAt = now;
         read.playlist = playlist;
         if (isClean(playlist)) {
           if (read.cleanSince == null) read.cleanSince = now;
@@ -1095,20 +1181,29 @@ const MorAdblock = (() => {
     }
 
     // The copy to play in the ad's place on this poll: {copy: {playerType, playlist, url, resolution} or null, why
-    // (no copy: why, for the hub)}. A copy plays once it has been free of the ad for PROVEN_MS of this break; the one
-    // playing goes on while it stays free of it.
-    async copyFor(session, url, now) {
+    // (no copy: why, for the hub)}. A copy plays once it has been read free of the ad in this break (PROVEN_MS);
+    // the one playing goes on while it stays free of it.
+    // servedUpTo: the newest segment's time the player has been given on this quality: a copy with nothing newer (a
+    // read made a poll ago) would give it nothing to play, so it waits for the next read.
+    async copyFor(session, url, now, servedUpTo = H.UNKNOWN_TIME) {
       const variant = H.variantByUrl(session.variants, session.variantUrlFor(url));
       if (!variant) return { copy: null, why: LISTS_UNSEEN };
       const key = urlKey(variant.url);
       const breakStart = session.breakStartedAt == null ? now : session.breakStartedAt;
       const clean = (read) => read && read.playlist != null && read.cleanSince != null;
-      const proven = (read) => clean(read) && read.at - Math.max(read.cleanSince, breakStart) >= PROVEN_MS;
+      // (read clean after the break began, by a read that succeeded, with something newer than what the player has)
+      const proven = (read) => clean(read) && read.okAt != null && read.okAt - Math.max(read.cleanSince, breakStart) >= PROVEN_MS
+        && read.okAt >= breakStart && !(H.newestTime(H.parseMedia(read.playlist)) <= servedUpTo);
       let type = session.serving.get(key) || null;
       if (type) {
         const copy = session.copies.get(type);
         const pending = copy && copy.reads.get(key);
-        if (pending && pending.work && !pending.work.done) await this.within(pending.work, COPY_WAIT_MS);
+        if (pending && pending.work && !pending.work.done) {
+          const waited = this.clock();
+          await this.within(pending.work, COPY_WAIT_MS);
+          const ms = this.clock() - waited;
+          if (ms > 300) this.log(`Waited ${ms} ms for the playing copy's read before answering ${session.channel}'s poll`);
+        }
         // (read again: a read that failed twice meanwhile clears the copy's list and its reads)
         const read = copy && session.copies.get(type) === copy ? copy.reads.get(key) : null;
         if (!clean(read)) {
@@ -1117,6 +1212,19 @@ const MorAdblock = (() => {
         }
       }
       if (!type) {
+        // (a copy read clean before is read again this poll: its new read is waited for, so the one that takes over is
+        // as new as the stream, not a poll behind it, which would give the player nothing new to play)
+        // On the break's first poll every read on its way is waited for (one may be clean where the last wasn't); later
+        // only those of copies clean before, so a break whose copies all have the ad isn't slowed at every poll.
+        const first = session.breakStartedAt == null;
+        const candidates = [...session.copies.values()].map((c) => c.reads.get(key))
+          .filter((read) => read && (first || clean(read)) && read.work && !read.work.done);
+        if (candidates.length > 0) {
+          const waited = this.clock();
+          await Promise.all(candidates.map((read) => this.within(read.work, COPY_WAIT_MS)));
+          const ms = this.clock() - waited;
+          if (ms > 300) this.log(`Waited ${ms} ms for the copies' reads before answering ${session.channel}'s poll`);
+        }
         type = COPY_TYPES.find((t) => session.copies.has(t) && proven(session.copies.get(t).reads.get(key))) || null;
         if (type) {
           session.serving.set(key, type);
