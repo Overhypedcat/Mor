@@ -48,6 +48,11 @@ When the ad blocker changes, or a log shows something new, this file is updated 
   - Ad segments are titled `#EXTINF:2.000,Amazon|<creative id>`; the stream's own segments are titled `live`.
   - Every playlist also carries `CLASS="timestamp"` and `CLASS="twitch-session"` (a session id per usher answer).
   Seen: the same pre-roll playlist, 2026-12-12.
+- Each ad's stitched-ad marker sits right before that ad's first segment, its START-DATE equal to that segment's
+  PROGRAM-DATE-TIME; markers whose segment has left the window (an earlier ad, the last "live" stream-source) are
+  kept, listed at the top of the playlist. Every ad's marker carries the whole break's FILLED-DURATION, not only the
+  first.
+  Seen: the user's logs and reports, 2026-12-04 to 2026-12-12 (midrolls and a lofigirl pre-roll).
 - Joining a channel during a break gets a pre-roll on every type asked, logged in or not.
   Seen: the user's reports, 2026-12-05 (9 types, all with the ad) and Mor's log, 2026-12-12 (the three logged-out
   types Mor asks, all with the pre-roll the page had).
