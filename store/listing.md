@@ -10,7 +10,7 @@ mor-twitch (or "mor" if it's free)
 
 ## Summary (250 characters at most)
 
-Twitch ad blocker that plays an ad-free feed in the ad's place or holds the stream's last picture with the time left, removes streamers' music, turns loud moments down to your limit, and unlocks region-locked 1440p through your own VPN. Free and open source.
+Twitch ad blocker that plays an ad-free feed in the ad's place or holds the last picture with the time left, removes streamers' music, turns loud moments down to your limit, and unlocks region-locked 1440p through your own VPN. Free and open source.
 
 ## Description
 
