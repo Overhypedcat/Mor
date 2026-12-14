@@ -553,3 +553,67 @@ test("END_CORRECTION_MS and SEARCH_MS are what the label and the player can live
   assert.ok(END_CORRECTION_MS >= 2000, "more than one segment's length: no jump at every poll");
   assert.ok(SEARCH_MS < 10000, "the player's playlist request isn't held past its own patience");
 });
+
+test("a playlist read with nothing new past its step is the streamer's stall, per channel, over the window", async () => {
+  const MorAdblock = require("../background/adblock.js");
+  let now = 1000;
+  const b = new MorAdblock.Blocker({ http: { get: async () => { throw new Error("no"); }, post: async () => { throw new Error("no"); } },
+    clock: () => now, timers: { setTimeout, clearTimeout }, log: () => {}, changed: () => {}, blocked: () => {}, say: () => {} });
+  const url = "https://euc1.playlist.ttvnw.net/v1/playlist/abc.m3u8";
+  const list = (n) => `#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,live\nhttps://x/${n}.ts\n`;
+  const poll = async (n, step = 1000) => { now += step; await b.process(url, list(n)); };
+  assert.strictEqual(b.sourceStallMs("a stream on euc1.playlist.ttvnw.net", 30000), 0, "nothing read yet");
+  // read every second, a new segment every 2 s: the usual step, no stall
+  for (let n = 1; n <= 10; n++) { await poll(n); await poll(n); }
+  const name = [...b.streams.values()][0].channel;
+  assert.strictEqual(b.sourceStallMs(name, 30000), 0);
+  assert.strictEqual(b.sourceStallMs("another_channel", 30000), 0);
+  // a slow connection: read late, every 5 s, but new segments each time: no stall
+  for (let n = 11; n <= 20; n += 2) await poll(n, 5000);
+  assert.strictEqual(b.sourceStallMs(name, 30000), 0);
+  // two short stalls 15 s apart, each 4 s with nothing new (1.5 s past the step): added up over the window
+  let n = 21;
+  for (const _ of [1, 2]) {
+    await poll(++n);
+    for (let i = 0; i < 4; i++) await poll(n); // (read each second, nothing new)
+    await poll(++n);
+    for (let i = 0; i < 5; i++) { await poll(n); await poll(++n); } // (the usual step again)
+  }
+  assert.strictEqual(b.sourceStallMs(name, 30000), 3000);
+  // past the window it's forgotten
+  for (let m = n + 1; m < n + 40; m++) await poll(m, 2000);
+  assert.strictEqual(b.sourceStallMs(name, 30000), 0);
+});
+
+// A playlist whose ad is announced (its markers) but not listed yet: every segment still the stream's own.
+const announced = (prefix) => media(prefix, 100, "llla", { podAt: 103 })
+  .replace(/#EXTINF:2.000,Amazon\|abc\nhttps:\/\/ads.example\/[^\n]+\n/, "");
+
+test("an ad announced before its segments are listed: no prefetch reaches the player (it fetched the ad that way)", async () => {
+  const t = bed();
+  await t.load();
+  const text = announced("own");
+  assert.ok(text.includes("twitch-stitched-ad") && text.includes("#EXT-X-TWITCH-PREFETCH"));
+  const out = await t.poll(text);
+  assert.ok(!out.includes("#EXT-X-TWITCH-PREFETCH"), "no prefetch");
+  assert.ok(!out.includes("twitch-stitched-ad"), "no ad marker");
+  assert.ok(out.includes("https://edge.example/own/102.ts"), "the stream's own segments kept");
+});
+
+test("a feed that announces the ad isn't taken as free of it: the next one is", async () => {
+  const t = bed({ feeds: { [SITE]: () => announced(SITE), [PBYP]: () => null, [AUTO]: liveFeed(AUTO) } });
+  await t.warm();
+  const out = await t.poll(media("own", 100, "llaa", { podAt: 102 }));
+  assert.strictEqual(out, media(AUTO, 100, "lll"));
+});
+
+test("Twitch's maf-ad marker alone, which sits on playlists with no ad near, keeps prefetch and a clean feed", async () => {
+  const maf = (text) => text.replace("#EXT-X-VERSION:3\n", '#EXT-X-VERSION:3\n#EXT-X-DATERANGE:ID="maf-1",CLASS="twitch-maf-ad",'
+    + 'START-DATE="2026-12-14T11:00:00.000Z",PLANNED-DURATION=30\n');
+  const t = bed({ feeds: { [SITE]: () => maf(media(SITE, 100, "lll")), [PBYP]: () => null, [AUTO]: liveFeed(AUTO) } });
+  await t.warm();
+  const own = await t.poll(maf(media("own", 100, "lll")));
+  assert.ok(own.includes("#EXT-X-TWITCH-PREFETCH"), "prefetch kept");
+  const out = await t.poll(media("own", 100, "llaa", { podAt: 102 }));
+  assert.ok(out.includes(`https://edge.example/${SITE}/`), "the site feed taken as free of the ad");
+});

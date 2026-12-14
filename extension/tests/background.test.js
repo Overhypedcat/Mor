@@ -1369,3 +1369,97 @@ test("another, small player of another channel unlocked in the tab leaves the ta
   await finish(m.filters[1], MASTER_DIRECT);
   assert.strictEqual(vm.runInContext("vpnTabs.get(1).channel", m.context), "someone");
 });
+
+// the tab's page saying its stream kept running out of video (content/starve-watch.js)
+const starved = (m, tabId, channel) => m.browser.runtime.onMessage.listeners[0](
+  { type: "starved", channel, starvedMs: 5250, windowMs: 30000 }, { tab: { id: tabId, cookieStoreId: "firefox-default" } });
+
+async function unlockedTab(m) {
+  m.tab(1, "someone");
+  m.usher(1, "someone");
+  await answerUnlock(m, MASTER_TUNNEL);
+  await finish(m.filters[0], MASTER_DIRECT);
+}
+
+test("a stream starving through the VPN moves the tunnel to another server under it, and the slow one is avoided", async () => {
+  const m = load();
+  await unlockedTab(m);
+  starved(m, 1, "someone");
+  await tick();
+  const move = m.natives.at(-1).sent.filter((x) => x.type === "unlock").at(-1);
+  same([move.channel, move.inUse, move.avoid], ["someone", false, ["wg-NL-FREE-1"]]);
+  starved(m, 1, "someone"); // (a second report while moving asks nothing more)
+  await tick();
+  assert.strictEqual(m.natives.at(-1).sent.filter((x) => x.type === "unlock").length, 2);
+  m.helperSays({ type: "unlock", id: move.id, master: MASTER_TUNNEL, port: 6666, server: "wg-NL-FREE-2", error: null });
+  await tick();
+  same(m.route(1, "https://a.hls.ttvnw.net/v1/segment/x"), { type: "socks", host: "127.0.0.1", port: 6666, proxyDNS: true });
+  const state = await m.ask({ type: "hub-state", tabId: 1 });
+  same({ ...state.tab.unlock }, { via: true, server: "wg-NL-FREE-2", extra: ["1440p60"] });
+  assert.strictEqual(m.reloaded.length, 0, "no reload: the player carries on");
+  // a later stream's ask leaves the slow server out too
+  m.tab(2, "other");
+  m.usher(2, "other");
+  await tick();
+  same(m.natives.at(-1).sent.filter((x) => x.type === "unlock").at(-1).avoid, ["wg-NL-FREE-1"]);
+});
+
+test("every server too slow: the stream plays Twitch's own qualities again, and the hub says why", async () => {
+  const m = load();
+  await unlockedTab(m);
+  starved(m, 1, "someone");
+  await tick();
+  const move = m.natives.at(-1).sent.filter((x) => x.type === "unlock").at(-1);
+  m.helperSays({ type: "unlock", id: move.id, master: null, port: null, server: null,
+    error: "VPN too slow | Every VPN server was too slow for 1440p a moment ago" });
+  await tick();
+  assert.strictEqual(m.route(1, "https://a.hls.ttvnw.net/v1/segment/x").type, "direct");
+  same(m.reloaded, [1]);
+  const state = await m.ask({ type: "hub-state", tabId: 1 });
+  assert.match(state.tab.unlock.error, /^VPN too slow \| /);
+  // the reloaded page's stream starts at once without the VPN, nothing asked
+  m.browser.webRequest.onBeforeRequest.listeners[1]({ url: "https://www.twitch.tv/someone", tabId: 1, type: "main_frame" });
+  const asks = m.natives.at(-1).sent.filter((x) => x.type === "unlock").length;
+  m.usher(1, "someone");
+  await tick();
+  assert.strictEqual(m.natives.at(-1).sent.filter((x) => x.type === "unlock").length, asks);
+});
+
+test("a stream starving without the VPN moves nothing", async () => {
+  const m = load();
+  m.tab(1, "someone");
+  m.usher(1, "someone");
+  await answerUnlock(m, MASTER_DIRECT); // (nothing more through the VPN: played directly)
+  await finish(m.filters[0], MASTER_DIRECT);
+  const asks = m.natives.at(-1).sent.filter((x) => x.type === "unlock").length;
+  starved(m, 1, "someone");
+  await tick();
+  assert.strictEqual(m.natives.at(-1).sent.filter((x) => x.type === "unlock").length, asks);
+});
+
+test("a move's own gap isn't blamed on the next server: reports right after a move are left out", async () => {
+  const m = load();
+  await unlockedTab(m);
+  starved(m, 1, "someone");
+  await tick();
+  const move = m.natives.at(-1).sent.filter((x) => x.type === "unlock").at(-1);
+  m.helperSays({ type: "unlock", id: move.id, master: MASTER_TUNNEL, port: 6666, server: "wg-NL-FREE-2", error: null });
+  await tick();
+  const asks = m.natives.at(-1).sent.filter((x) => x.type === "unlock").length;
+  starved(m, 1, "someone"); // (the player still catching up through the new server)
+  await tick();
+  assert.strictEqual(m.natives.at(-1).sent.filter((x) => x.type === "unlock").length, asks);
+  assert.strictEqual(m.route(1, "https://a.hls.ttvnw.net/v1/segment/x").port, 6666);
+});
+
+test("a stream whose playlist stopped getting new pieces is the streamer's stall: the server is kept", async () => {
+  const m = load();
+  await unlockedTab(m);
+  const blocker = vm.runInContext("blockers", m.context).get(1);
+  assert.ok(blocker, "the tab's ad blocker");
+  const asks = m.natives.at(-1).sent.filter((x) => x.type === "unlock").length;
+  blocker.sourceStallMs = (channel) => (channel === "someone" ? 3000 : 0);
+  starved(m, 1, "someone");
+  await tick();
+  assert.strictEqual(m.natives.at(-1).sent.filter((x) => x.type === "unlock").length, asks);
+});

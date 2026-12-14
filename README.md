@@ -82,6 +82,9 @@ FrankerFaceZ.
   Firefox, uses your normal connection.
 - When the VPN offers nothing more than your normal connection, the stream plays normally and nothing goes through
   the VPN.
+- When a VPN server is too slow for the stream (the video keeps running out), Mor moves to your next server without
+  stopping the stream, and leaves the slow one out for 10 minutes. With every server too slow, the stream plays in
+  Twitch's own qualities, and the hub says why.
 
 ### Streams start by themselves
 
@@ -139,13 +142,17 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    login the page itself sends to Twitch and a device id of Mor's own, and asks again every 10 minutes. It never asks
    during a break: a feed asked for then comes with an ad of its own.
 4. A break starts when a playlist has an ad in it. The extension reads those feeds' playlists in the player's
-   quality, and the first one free of the ad goes to the player in its place, for the rest of the break.
-5. With no feed free of the ad, the player gets its own playlist (or the feed's, if that one got the ad too) without
+   quality, and the first one free of the ad goes to the player in its place, for the rest of the break. A feed
+   counts as free of the ad only when it neither lists nor announces one (Twitch's ad markers come before the ad's
+   pieces).
+5. Once a playlist announces an ad, its prefetch lines (the next pieces, listed ahead) are taken out: they can
+   already be the ad's, and the player would fetch and play them before the ad is listed.
+6. With no feed free of the ad, the player gets its own playlist (or the feed's, if that one got the ad too) without
    Twitch's ad markers and without its prefetch line, and each ad piece the player asks for is answered with an empty
    clip in place of the ad (as the vaft userscript does). The player holds its last picture, silent. The time left
    is the break's length from its markers, less how far into it the newest piece is, counted down by the clock and
    only ever corrected down.
-6. The first playlist without an ad ends the break: the player gets Twitch's own playlist again, and the page pauses
+7. The first playlist without an ad ends the break: the player gets Twitch's own playlist again, and the page pauses
    Twitch's player and plays it again at once (unless you paused it), so its sound is in step with its picture
    without a new session.
 
@@ -194,6 +201,10 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    minutes; previews (the front page, the players that play on hover) are never asked for.
 4. The ad blocker's other feeds of an unlocked stream are fetched through the tunnel too, so they come in the same
    qualities and the same video codec as the stream.
+5. The page adds up the time the video waits for data while it should be playing (not its start, not your pause, not
+   an ad break). When that reaches 5 seconds within 30 while Twitch's playlist keeps getting new pieces (so the
+   stream itself isn't stalled), the server is too slow: the tunnel restarts on the next server and the playing
+   stream carries on through it (Twitch's playlist and video addresses work from any address).
 
 ### Logs and reports
 
@@ -322,7 +333,9 @@ helper\.venv\Scripts\python extension\tests\fixtures\make_filter_fixture.py   # 
   be fully known and reversed. When the music is loud, faint traces or a slightly watery sound can remain where the
   song was.
 - **The 1440p unlock depends on Twitch and the VPN.** It follows Twitch's region rules and needs the VPN server to
-  answer; free servers can be busy.
+  answer; free servers can be busy, and a busy one is swapped for the next only after the stream ran short on it.
+  Telling a stall on the streamer's side from a slow server needs the stream's playlists, which only the ad blocker
+  reads: with the ad blocker off, such a stall can move the stream to the next server too.
 - **The music filter needs a sound output.** With no speaker or headphone connected, or before the first click on
   the page, Firefox can't start the filter's sound: Mor says so on the player and starts by itself once it can.
 - Mor is open source under the [MIT License](LICENSE). It's an independent project, not affiliated with Twitch,

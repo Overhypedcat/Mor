@@ -88,6 +88,30 @@ class ProbeTests(unittest.TestCase):
         self.assertIn("Couldn't connect to a", result["error"])
         self.assertTrue(result["error"].startswith("VPN connect failed | "))
 
+    def test_servers_found_too_slow_are_left_out(self):
+        tunnel = FakeTunnel()
+        tunnel.start(SERVERS[0])
+        result = unlock.probe("x", "t", tunnel, SERVERS, lambda *a, **k: (MASTER, ["1440p60"], None), avoid=["a"])
+        self.assertEqual(result["server"], "b")  # the slow one up now isn't kept: the next is started
+        self.assertEqual(tunnel.started, ["a", "b"])
+
+    def test_every_server_too_slow_stops_the_tunnel_and_says_so(self):
+        tunnel = FakeTunnel()
+        tunnel.start(SERVERS[0])
+        result = unlock.probe("x", "t", tunnel, SERVERS, lambda *a, **k: (MASTER, ["1440p60"], None),
+                              avoid=["a", "b", "c"])
+        self.assertIsNone(result["master"])
+        self.assertTrue(result["error"].startswith("VPN too slow | "))
+        self.assertFalse(tunnel.running())
+
+    def test_a_tunnel_another_tab_uses_stays_up_even_when_slow(self):
+        tunnel = FakeTunnel()
+        tunnel.start(SERVERS[0])
+        result = unlock.probe("x", "t", tunnel, SERVERS, lambda *a, **k: (MASTER, ["1440p60"], None),
+                              in_use=True, avoid=["a"])
+        self.assertEqual(result["server"], "a")
+        self.assertEqual(tunnel.started, ["a"])
+
     def test_what_is_missing_is_said(self):
         self.assertEqual(unlock.probe("x", "t", FakeTunnel(), [], lambda *a: None)["error"],
                          "No VPN servers | No VPN servers yet")

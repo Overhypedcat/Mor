@@ -145,6 +145,7 @@ function load() {
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../lib/shared.js"), "utf8"), sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../content/autoplay.js"), "utf8"), sandbox);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../content/starve-watch.js"), "utf8"), sandbox);
   // the player's row needs a real page; here it's a stand-in that draws nothing
   vm.runInContext("var PlayerRow = { Row: class { constructor(onRetry) { this.onRetry = onRetry; rows.push(this); } "
     + "place() {} remove() {} update(model) { this.model = model; } } };", sandbox);
@@ -713,4 +714,21 @@ test("the music filter rests while the stream stalls, and goes on when it plays"
   assert.strictEqual(last(), true);
   t.dispatch("playing", stream);
   assert.strictEqual(last(), false);
+});
+
+test("the stream running out of video while it should play is told to the background (it moves the VPN server)", async () => {
+  const t = load();
+  const main = t.video("main", 1000);
+  t.videos.push(main);
+  const watch = () => t.intervals[4]();
+  for (let i = 0; i < 8; i++) { watch(); t.clock.ahead += 250; } // plays
+  main.readyState = 2;
+  for (let i = 0; i < 16; i++) { watch(); t.clock.ahead += 250; } // 4 s waiting: not yet
+  assert.ok(!t.notes.some((m) => m.type === "starved"));
+  for (let i = 0; i < 8; i++) { watch(); t.clock.ahead += 250; }
+  const said = t.notes.filter((m) => m.type === "starved");
+  assert.strictEqual(said.length, 1);
+  assert.strictEqual(said[0].channel, t.sent.find((m) => m.type === "page").channel);
+  assert.ok(said[0].starvedMs >= 5000);
+  t.clock.ahead = 0;
 });

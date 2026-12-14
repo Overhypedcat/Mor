@@ -488,7 +488,9 @@
     if (!found.played || found.played.length === 0) starter.loaded(found, Date.now(), Mor.pageChannel(location.href));
   }
   document.addEventListener("loadstart", (event) => {
-    if (event.target instanceof HTMLVideoElement) starter.loaded(event.target, Date.now(), Mor.pageChannel(location.href));
+    if (!(event.target instanceof HTMLVideoElement)) return;
+    starter.loaded(event.target, Date.now(), Mor.pageChannel(location.href));
+    starve.loaded(event.target);
   }, true);
   document.addEventListener("pause", (event) => {
     if (event.target instanceof HTMLVideoElement) starter.paused(event.target, Date.now());
@@ -529,6 +531,19 @@
         + "block sound playing by itself on twitch.tv: the address bar's site permissions allow it)");
     }
   }
+  // The stream running out of video while it should play (MorStarve): told to the background, which moves the 1440p
+  // unlock's tunnel to another VPN server when the stream comes through one (and leaves an ad break's waits out).
+  const starve = new MorStarve.Watch();
+  function watchStarve() {
+    const v = channel === null ? null : watchedVideo();
+    const player = v && v.closest("[data-a-player-type]");
+    const site = player && player.getAttribute("data-a-player-type") === "site" ? v : null;
+    const now = Date.now();
+    const inBreak = Boolean(ads && ads.on && ads.banner && now < ads.until);
+    const said = starve.sample(site, now, Boolean(site && starter.viewerPaused(site)), inBreak);
+    if (said) browser.runtime.sendMessage({ type: "starved", channel, ...said }).catch(() => {});
+  }
+
   for (const kind of ["loadeddata", "canplay"]) { // (at once, not on the next tick)
     document.addEventListener(kind, (event) => { if (event.target instanceof HTMLVideoElement) autoplay(); }, true);
   }
@@ -611,4 +626,5 @@
   setInterval(showRow, 100);
   setInterval(showBanner, 250);
   setInterval(autoplay, 250);
+  setInterval(watchStarve, 250);
 })();

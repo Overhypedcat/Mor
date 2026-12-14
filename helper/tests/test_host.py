@@ -180,18 +180,19 @@ class HostTests(unittest.TestCase):
     def test_an_unlock_is_answered_with_its_id(self):
         told = []
 
-        def prober(channel, token, tunnel, in_use=False, as_page=False):
-            told.append((in_use, as_page))
+        def prober(channel, token, tunnel, in_use=False, as_page=False, avoid=()):
+            told.append((in_use, as_page, avoid))
             return {"master": "#EXTM3U", "qualities": ["1440p60"], "error": None, "port": 1, "server": "a"}
         h = host.Host(wire(), io.BytesIO(), prober=prober)
         h.writer = io.BytesIO()
-        h.handle({"type": "unlock", "id": 7, "channel": "x", "token": "t", "inUse": True, "adblock": True})
+        h.handle({"type": "unlock", "id": 7, "channel": "x", "token": "t", "inUse": True, "adblock": True,
+                  "avoid": ["b"]})
         deadline = time.monotonic() + 2
         while not h.writer.getvalue() and time.monotonic() < deadline:
             time.sleep(0.01)
         reply, = unwire(h.writer.getvalue())
         self.assertEqual((reply["id"], reply["master"], reply["channel"]), (7, "#EXTM3U", "x"))
-        self.assertEqual(told, [(True, True)])
+        self.assertEqual(told, [(True, True, ["b"])])
 
     def test_an_unlock_that_crashes_is_said(self):
         def prober(*a, **k):

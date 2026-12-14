@@ -3,7 +3,8 @@ allowed, through streamlink's Twitch plugin: the extension hands it to the tab's
 player in place of the one Twitch gave Firefox, and sends that tab's video through the same tunnel.
 
 The servers are tried one after another, in case a free one is busy; a rejected login stops at the first, since no
-other server would take it either.
+other server would take it either. Servers the extension found too slow for the stream lately (the video kept running
+out through them) are left out.
 """
 from mor_helper import netcompat  # noqa: F401  (before streamlink: see netcompat)
 from streamlink import Streamlink
@@ -49,20 +50,28 @@ def fetch(channel, proxy, token, session_factory=Streamlink, as_page=False):
     return seen["master"], qualities, None
 
 
-def probe(channel, token, tunnel, servers=None, fetcher=fetch, in_use=False, as_page=False):
+def probe(channel, token, tunnel, servers=None, fetcher=fetch, in_use=False, as_page=False, avoid=()):
     """Ask through each server until one answers: {master, qualities, error, port, server}. The tunnel stays up on
     the server that answered (the tab's video goes through it); when none did it's stopped. in_use: another tab's
-    video goes through the tunnel now: only its server is asked, and it stays up whatever the answer."""
+    video goes through the tunnel now: only its server is asked, and it stays up whatever the answer. avoid: the
+    names of servers found too slow lately, not asked (unless in_use keeps the one up)."""
     servers = vpn.configs() if servers is None else servers
     if not vpn.wireproxy_path():
         return _failed(told("Tunnel missing", "The tunnel program is missing, run Mor's installer again"))
     if not servers:
         return _failed(told("No VPN servers", "No VPN servers yet"))
     error = None
-    ordered = sorted(servers, key=lambda conf: conf != tunnel.conf)  # the one up already first: no restart
     keep = in_use and tunnel.running()
     if keep:
         ordered = [tunnel.conf]
+    else:
+        slow = set(avoid or ())
+        ordered = [conf for conf in servers if conf.stem not in slow]
+        if not ordered:
+            tunnel.stop()
+            return _failed(told("VPN too slow", "Every VPN server was too slow for 1440p a moment ago (the video kept "
+                                "running out), so Twitch's own qualities play for now"))
+        ordered.sort(key=lambda conf: conf != tunnel.conf)  # the one up already first: no restart
     for conf in ordered:
         if not (tunnel.running() and tunnel.conf == conf) and not tunnel.start(conf):
             error = error or f"Couldn't connect to {conf.stem}"

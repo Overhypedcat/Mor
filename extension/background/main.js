@@ -13,6 +13,8 @@ const TUNNEL_KEPT_MS = 60000; // the tunnel stays up this long after the last ta
 const NOTHING_LOCKED_MS = 5 * 60000; // a channel the VPN offered nothing more on isn't asked again for this long
 const UNLOCK_FAILED_MS = 60000; // ...nor one whose ask failed (the stream starts at once meanwhile)
 const UNLOCK_WAIT_MS = 45000; // the longest a stream's start waits for the VPN's answer (servers are tried in turn)
+const SLOW_KEPT_MS = 10 * 60000; // a VPN server the stream kept running out of video through isn't used for this long
+// (a free server's speed changes with how busy it is: measured 2026-12-14, one his stream froze on was fast an hour on)
 const TUNNEL_HOSTS = ["*://*.ttvnw.net/*", "*://*.live-video.net/*"];
 const TUNNEL_HOST = /(^|\.)(ttvnw|live-video)\.net$/;
 const DIRECT_HOSTS = new Set(["usher.ttvnw.net"]); // the playlist Twitch gives Firefox is compared, never tunneled
@@ -26,6 +28,12 @@ const tunnelAsks = new Map(); // address -> how many of Mor's own asks for a tun
 const unlockMemo = new Map(); // channel -> {until, unlock (what the tab is told)}: an answer that needs no new ask
 let tunnelStopTimer = null;
 let tunnelKeptUntil = 0;
+const slowServers = new Map(); // server -> until when it isn't used (too slow for the stream: content/starve-watch.js)
+let movingServer = false; // a move to another server is being asked (one at a time: every tab follows the one tunnel)
+let movedAt = Number.NEGATIVE_INFINITY; // when the last move ended (its own gap in the video isn't the new server's)
+const MOVE_SETTLE_MS = 30000; // starved reports this soon after a move are left out (the page's window: 30 s)
+const SOURCE_STALL_MS = 2000; // the stream's playlist had nothing new this long past its step in the waiting's
+// window: the streamer's side stalled (the waiting is laid to it, not to the VPN)
 // the live playlists of Twitch's players: the ad blocker's to read and rewrite
 const PLAYLIST_URLS = ["*://*.ttvnw.net/*.m3u8*", "*://*.live-video.net/*.m3u8*"];
 const AD_REQUEST_MS = 4000; // how long one of the ad blocker's own asks may take
@@ -42,7 +50,7 @@ const blockers = new Map(); // tabId -> the tab's ad blocker (background/adblock
 const gqlHeaders = new Map();
 const recentPlaylists = new Map(); // tabId -> its latest playlists as Twitch sent them and as served, for a report
 const KEPT_PLAYLISTS = 30;
-const PLAYLIST_CHARS = 8000; // of each, kept for a report
+const PLAYLIST_CHARS = 60000; // of each, kept for a report (whole: an ad's newest segments and prefetch are at its end)
 const pageWaiters = new Map(); // snapshot id -> resolve: a page asked how it is now, for a report
 let nextSnapshot = 1;
 const SNAPSHOT_WAIT_MS = 1500;
@@ -683,7 +691,7 @@ function decideUnlock(details, channel, startsOver = false) {
     // adblock: the ask's token as the page's own is while the ad blocker is on, the embed player's without a device
     // id, which Twitch gives fewer pre-rolls: the player plays this token's stream)
     return helper.ask({ type: "unlock", channel, token, inUse: [...vpnTabs].some(([id, entry]) => id !== tabId || entry.channel !== channel),
-      adblock: settings.adblock }, UNLOCK_WAIT_MS);
+      adblock: settings.adblock, avoid: slowList() }, UNLOCK_WAIT_MS);
   })();
   return async (direct) => {
     const reply = await asked;
@@ -719,6 +727,76 @@ function decideUnlock(details, channel, startsOver = false) {
   };
 }
 
+// The servers found too slow lately (their time out gone by).
+function slowList() {
+  const now = Date.now();
+  for (const [server, until] of slowServers) if (until <= now) slowServers.delete(server);
+  return [...slowServers.keys()];
+}
+
+// A tab's stream kept running out of video (content/starve-watch.js). Through the tunnel, outside an ad break (the
+// stream waits on empty pieces then): its server is marked slow and the tunnel moves to the next one, under the
+// playing stream (its playlists and pieces work from any address: measured 2026-12-14), so the player carries on
+// without a reload or a new session. With every server slow, the tab plays Twitch's own stream again (a reload: the
+// unlocked list of qualities would keep asking for 1440p) and the hub says why until a server is tried again.
+async function onStarved(tabId, message, cookieStoreId) {
+  const entry = vpnTabs.get(tabId);
+  const waited = `${(Number(message.starvedMs) / 1000).toFixed(1)} s of the last ${Math.round(Number(message.windowMs) / 1000)} s`;
+  const blocker = blockers.get(tabId);
+  if (!entry || !entry.port || entry.channel !== message.channel) {
+    noteAds(tabId, `Stream ran out of video for ${waited} (not through the VPN)`);
+    return;
+  }
+  if (blocker && blocker.inBreak()) {
+    noteAds(tabId, `Stream ran out of video for ${waited} in an ad break: not the VPN's doing, its server is kept`);
+    return;
+  }
+  if (blocker && blocker.sourceStallMs(entry.channel, Number(message.windowMs) || 30000) >= SOURCE_STALL_MS) {
+    noteAds(tabId, `Stream ran out of video for ${waited} while Twitch's playlist got no new pieces: the streamer's side `
+      + "stalled, not the VPN; its server is kept");
+    return;
+  }
+  if (movingServer || Date.now() - movedAt < MOVE_SETTLE_MS) return;
+  movingServer = true;
+  try {
+    const slow = entry.server;
+    slowServers.set(slow, Date.now() + SLOW_KEPT_MS);
+    noteAds(tabId, `Stream ran out of video for ${waited} through the VPN (${slow}): moving to another server`);
+    const token = await twitchToken(cookieStoreId);
+    const reply = token
+      ? await helper.ask({ type: "unlock", channel: entry.channel, token, inUse: false, adblock: settings.adblock,
+        avoid: slowList() }, UNLOCK_WAIT_MS)
+      : { error: "Not logged in | Log in to Twitch in Firefox to unlock 1440p" };
+    if (reply.master && vpnTabs.size > 0) {
+      for (const [id, e] of vpnTabs) {
+        e.port = reply.port;
+        e.server = reply.server;
+        noteUnlock(id, { via: true, server: reply.server, extra: e.extra });
+      }
+      noteAds(tabId, `Moved to ${reply.server} (${slow} was too slow)`);
+      return;
+    }
+    if (reply.master) { // (every tab left meanwhile: nothing to carry on)
+      stopTunnel();
+      return;
+    }
+    // no other server: every tab off the tunnel (the helper stopped it), their streams started again without it
+    const unlock = { via: false, error: reply.error || "No server answered | No other VPN server answered" };
+    noteAds(tabId, `No other server for the stream: ${unlock.error}`);
+    const left = [...vpnTabs];
+    vpnTabs.clear();
+    stopTunnel();
+    for (const [id, e] of left) {
+      noteUnlock(id, unlock);
+      unlockMemo.set(e.channel, { until: Date.now() + SLOW_KEPT_MS, unlock });
+      browser.tabs.reload(id).catch(() => {});
+    }
+  } finally {
+    movingServer = false;
+    movedAt = Date.now();
+  }
+}
+
 browser.proxy.onRequest.addListener((details) => {
   if (details.tabId < 0) {
     // Mor's own asks for a tunneled tab's ad-free copies go the way its video does: the same country's stream,
@@ -736,6 +814,7 @@ browser.proxy.onRequest.addListener((details) => {
 }, { urls: [...TUNNEL_HOSTS, "https://gql.twitch.tv/*"] });
 
 browser.proxy.onError.addListener((error) => {
+  if (movingServer) return; // (the old tunnel is stopped on purpose while the next server starts)
   for (const [tabId] of vpnTabs) {
     noteUnlock(tabId, { via: true, error: `Tunnel failed | The VPN tunnel failed: ${error.message}` });
   }
@@ -1217,6 +1296,9 @@ browser.runtime.onMessage.addListener((message, sender) => {
       if (settings.adblock && sender && sender.tab && typeof message.text === "string") {
         noteAds(sender.tab.id, `Player: ${message.text.slice(0, 600)}`);
       }
+      return undefined;
+    case "starved": // the stream kept running out of video (content/starve-watch.js)
+      if (sender && sender.tab) onStarved(sender.tab.id, message, sender.tab.cookieStoreId);
       return undefined;
     case "report":
       return report(message.kind === "music" ? "music" : "ads", message.tabId);

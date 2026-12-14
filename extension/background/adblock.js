@@ -27,6 +27,8 @@ const MorAdblock = (() => {
   // viewer's login, Android's types and picture-by-picture were free of the ad at 26 of 27 mid-rolls, embed and site
   // on the web at none (Purple AdBlock's census, 2026-12-11).
   const BACKUP_TYPES = ["site@android", "picture-by-picture@android", "autoplay"];
+  const SOURCE_STEP_MS = 2500; // a playlist read with nothing new longer than this (segments come every 2 s) stalled
+  const STALLS_KEPT_MS = 60000; // its stalls are remembered this long
   const SEARCH_MS = 6000; // the longest a playlist is held while the feeds are read (the player asks again after)
   const PREWARM_DELAY_MS = 4000; // the feeds are asked for once the stream has played this long outside a break
   const LIST_REFRESH_MS = 10 * 60 * 1000; // ...and again when their list is this old (a token says ~20 minutes)
@@ -116,11 +118,20 @@ const MorAdblock = (() => {
     return line.includes('CLASS="twitch-stream-source"') && !line.includes('X-TV-TWITCH-STREAM-SOURCE="live"');
   }
 
-  // The playlist as the player gets it: ad markers out, and with ads in it no prefetch, and each ad segment's address
-  // handed to blankFor (address -> the address to put in its place).
+  // Whether a playlist has an ad in it or announced: an ad segment, or Twitch's stitched-ad marker, which comes before
+  // the ad's segments are listed (its next segments, prefetched, can be the ad already: seen 2026-12-14, two 4 s
+  // stretches of ad played that way; vaft's "stitched" test). Not its maf-ad marker: that one sits on playlists with
+  // no ad near for a minute and more (his logs, 2026-12-13: a quarter of one channel's polls).
+  function hasAdIn(lines) {
+    return lines.some(isAdTitle) || lines.some((line) => line.startsWith("#EXT-X-DATERANGE")
+      && line.includes('CLASS="twitch-stitched-ad"'));
+  }
+
+  // The playlist as the player gets it: ad markers out, and with an ad in it or announced no prefetch, and each ad
+  // segment's address handed to blankFor (address -> the address to put in its place).
   function withoutAds(text, blankFor) {
     const lines = H.lines(text);
-    const hasAds = lines.some(isAdTitle);
+    const hasAds = hasAdIn(lines);
     const out = [];
     let adNext = false;
     for (const line of lines) {
@@ -329,6 +340,11 @@ const MorAdblock = (() => {
       this.podS = null;
       this.endsAt = null; // (ms, the PC's clock) when the ad is over, as the label counts it
       this.requestedAds = new Set(); // pre-roll ad segments fetched (vaft)
+      // The streamer's side stalling: its playlist read and nothing new in it, longer than the segments' own step.
+      this.newest = null; // the newest segment its playlist listed
+      this.newestAt = Number.NEGATIVE_INFINITY; // when that changed
+      this.sameAt = Number.NEGATIVE_INFINITY; // the last read that still had it as the newest
+      this.stalls = []; // [{at, ms}] each stretch the playlist had nothing new past SOURCE_STEP_MS, once it ended
     }
   }
 
@@ -454,6 +470,21 @@ const MorAdblock = (() => {
       return false;
     }
 
+    // How long, within the last windowMs, the channel's watched playlist was read with nothing new in it, past the
+    // segments' own step: its streamer's side stalling (the video waiting then isn't the connection's doing). A slow
+    // connection reads it late, but with new segments each time, so this stays near 0 then.
+    sourceStallMs(channel, windowMs) {
+      const now = this.clock();
+      let most = 0;
+      for (const s of this.streams.values()) {
+        if (s.channel !== channel || now - s.lastSeen >= WATCHING_MS || s.newest === null) continue;
+        let ms = s.stalls.filter((g) => g.at > now - windowMs).reduce((sum, g) => sum + g.ms, 0);
+        ms += Math.max(0, s.sameAt - s.newestAt - SOURCE_STEP_MS); // (the stretch still going on)
+        most = Math.max(most, ms);
+      }
+      return most;
+    }
+
     shouldInspect(url) {
       if (url == null || !url.includes(".m3u8") || this.previewVariants.has(urlKey(url))) return false;
       return isMasterPlaylist(url) || this.streams.has(urlKey(url)) || isLiveMediaPlaylist(url);
@@ -543,6 +574,19 @@ const MorAdblock = (() => {
         this.streams.set(urlKey(url), stream);
       }
       stream.lastSeen = now;
+      const lines = H.lines(body);
+      const newest = lines.filter((line) => line.trim() !== "" && !line.startsWith("#")).pop() || null;
+      if (newest !== stream.newest) {
+        const stalled = stream.sameAt - stream.newestAt - SOURCE_STEP_MS;
+        // (not while an ad is on or announced: Twitch's playlist stands still a few seconds as it puts one in)
+        if (stream.newest !== null && stalled > 0 && !stream.inAd && !hasAdIn(lines)) {
+          stream.stalls.push({ at: now, ms: stalled });
+        }
+        while (stream.stalls.length && now - stream.stalls[0].at > STALLS_KEPT_MS) stream.stalls.shift();
+        stream.newest = newest;
+        stream.newestAt = now;
+      }
+      stream.sameAt = now;
       if (ads.length === 0) {
         if (stream.inAd) this.breakOver(stream, now);
         this.keepLists(stream, now);
@@ -668,7 +712,7 @@ const MorAdblock = (() => {
             if (stream.breakFeed) this.log(`The ${type} feed of ${stream.channel} couldn't be read`);
             continue;
           }
-          const found = { type, text, url: pick.url, resolution: pick.resolution, clean: adSegments(text).length === 0 };
+          const found = { type, text, url: pick.url, resolution: pick.resolution, clean: !hasAdIn(H.lines(text)) };
           if (found.clean || stream.breakFeed) return found;
         }
         return null;

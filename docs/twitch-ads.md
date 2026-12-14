@@ -33,9 +33,11 @@ When the ad blocker changes, or a log shows something new, this file is updated 
   `EXT-X-TWITCH-LIVE-SEQUENCE`, two `#EXT-X-TWITCH-PREFETCH` lines (the next segments), and the markers `timestamp`,
   `twitch-session`, `twitch-stream-source` ("live") and `twitch-trigger`.
   Seen: two polls of its 1080p playlist, 2026-12-14.
-- On an H.264 channel the segments are MPEG-TS: the segment addresses have no file extension, the playlist has no
-  `#EXT-X-MAP`, and a segment's first byte is the TS sync byte `0x47`.
-  Seen: a segment of lofigirl's 1080p playlist (token asked logged out as the site player on Android), 2026-12-14.
+- The segments' container differs by channel, even among H.264 ones. lofigirl's are MPEG-TS: the segment addresses
+  have no file extension, the playlist has no `#EXT-X-MAP`, and a segment's first byte is the TS sync byte `0x47`.
+  caedrel's (1080p, `avc1.4D401F`) are fragmented MP4: every playlist carries an `#EXT-X-MAP` (the init segment).
+  Seen: a segment of lofigirl's 1080p playlist (token asked logged out as the site player on Android), 2026-12-14;
+  caedrel's playlists in the user's report `20261214-181657 ads` (the page's own and the site@android feed's).
 - The picture-by-picture and autoplay player types are capped at 360p by the player type in the signed token; extra
   parameters on the usher address don't lift it.
   Seen: Mor's tests, 2026-12-10.
@@ -154,6 +156,20 @@ When the ad blocker changes, or a log shows something new, this file is updated 
   it plays on by itself, with no reload.
   Seen: the same test build and test ad, 2026-12-14 (the test changed only the playlist's text, so the player's
   reaction is its own).
+- An ad's segments can reach the player before any playlist it was given lists an ad segment. At caedrel's
+  mid-roll (2026-12-14) the player put 4 s of pieces on the ad's own clock (first piece at 60.149 s, the stream's at
+  16221.654 s) into its buffer at 18:16:36.317, while the playlist that announced the break (Mor saw it at 18:16:36.04)
+  was still held by Mor (handed on at 18:16:36.368); every playlist handed on before had only segments titled `live`.
+  Those playlists' other segment addresses are the two `#EXT-X-TWITCH-PREFETCH` lines; the report keeps only each
+  playlist's first 8000 characters, so the prefetch lines themselves weren't seen.
+  Seen: the user's report `20261214-181657 ads` and adblock.log ("sound jumps -16161.504 s to 60.149").
+- Pieces of an ad that reach the player's buffer are put right after the stream's picture and played; the stream's
+  pieces after them are put far away. At that mid-roll the ad's 4 s went to 246.06-250.06 s of the video (it played
+  through them: `currentTime` 242.74 at 18:16:35.98, 247.86 at 18:16:41.13, waiting at 250.04), and the stream's next
+  pieces (16226.048 s on its clock) to 16412.11 s, never reached. The player stopped at the ad's last frame, paused
+  itself (18:16:43.99), and 6 s later skipped to a second 4 s ad stretch (60.192 s on the ad's clock, placed at
+  252.09-256.10) and played it.
+  Seen: the same report and log, 2026-12-14.
 - The player waits up to 60 s on an usher answer that is held back, without an error.
   Seen: Mor's tests, 2026-12-04.
 - An ad that played on a copy which turned into an ad, after an ad-free stretch, put the ad's picture far from the
