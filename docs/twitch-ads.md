@@ -33,6 +33,9 @@ When the ad blocker changes, or a log shows something new, this file is updated 
   `EXT-X-TWITCH-LIVE-SEQUENCE`, two `#EXT-X-TWITCH-PREFETCH` lines (the next segments), and the markers `timestamp`,
   `twitch-session`, `twitch-stream-source` ("live") and `twitch-trigger`.
   Seen: two polls of its 1080p playlist, 2026-12-14.
+- On an H.264 channel the segments are MPEG-TS: the segment addresses have no file extension, the playlist has no
+  `#EXT-X-MAP`, and a segment's first byte is the TS sync byte `0x47`.
+  Seen: a segment of lofigirl's 1080p playlist (token asked logged out as the site player on Android), 2026-12-14.
 - The picture-by-picture and autoplay player types are capped at 360p by the player type in the signed token; extra
   parameters on the usher address don't lift it.
   Seen: Mor's tests, 2026-12-10.
