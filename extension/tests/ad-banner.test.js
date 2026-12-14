@@ -1,5 +1,5 @@
-// The ad blocker's banner on the player: put over the player it's told, moved when the player changes, taken away
-// when there's nothing to say, against a stand-in for the page.
+// The ad blocker's label on the player: put over the player it's told, moved when the player changes, taken away
+// when there's nothing to say, against a stand-in for the page; and its words with the time the ad has left.
 const test = require("node:test");
 const assert = require("node:assert");
 
@@ -28,13 +28,25 @@ function fake(tag) {
   return element;
 }
 global.document = { createElement: fake };
-const { Banner, textAt, coverText, COVER_STOPS } = require("../content/ad-banner.js");
+const { Banner, labelText } = require("../content/ad-banner.js");
 
-test("the banner's words last until their end, then nothing", () => {
-  assert.strictEqual(textAt(null, 100), null);
-  assert.strictEqual(textAt({ banner: null, until: 0 }, 100), null);
-  assert.strictEqual(textAt({ banner: "Blocking ads (480p)", until: 200 }, 100), "Blocking ads (480p)");
-  assert.strictEqual(textAt({ banner: "Blocking ads (480p)", until: 200 }, 200), null);
+test("the label's words: the background's alone, or with the time the ad has left, by the clock", () => {
+  assert.strictEqual(labelText(null, null, 0), null);
+  assert.strictEqual(labelText("Blocking ads (720p)", null, 0), "Blocking ads (720p)");
+  assert.strictEqual(labelText("No ad-free feed found", 42000, 0), "No ad-free feed found, ad ends in 0:42");
+  assert.strictEqual(labelText("No ad-free feed found", 42000, 400), "No ad-free feed found, ad ends in 0:42", "a second begun counts whole");
+  assert.strictEqual(labelText("No ad-free feed found", 95000, 0), "No ad-free feed found, ad ends in 1:35");
+  assert.strictEqual(labelText("No ad-free feed found", 1000, 1000), "No ad-free feed found, ad ending");
+  assert.strictEqual(labelText("No ad-free feed found", 1000, 9000), "No ad-free feed found, ad ending", "never below zero");
+});
+
+test("the label counts down one second at a time as the clock goes, never up", () => {
+  const said = [];
+  for (let now = 0; now <= 5000; now += 250) said.push(labelText("x", 5000, now));
+  const seconds = said.map((s) => (/(\d+):(\d+)/.exec(s) || [0, 0, 0]).slice(1).reduce((m, x) => m * 60 + Number(x), 0));
+  for (let i = 1; i < seconds.length; i++) assert.ok(seconds[i] <= seconds[i - 1]);
+  assert.deepStrictEqual([...new Set(said)], ["x, ad ends in 0:05", "x, ad ends in 0:04", "x, ad ends in 0:03",
+    "x, ad ends in 0:02", "x, ad ends in 0:01", "x, ad ending"]);
 });
 
 test("the banner lies over the player it's told, once, and says the words", () => {
@@ -80,68 +92,9 @@ test("the banner sits under Twitch's own header while that shows, and back at th
   assert.strictEqual(banner.label.style.set["--below"], "0px !undefined");
 });
 
-test("the cover's words for the time left", () => {
-  assert.strictEqual(coverText(23000), "Ad ends in 0:23");
-  assert.strictEqual(coverText(61500), "Ad ends in 1:02");
-  assert.strictEqual(coverText(200), "Ad ends in 0:01", "never 0:00 while it is on");
-  assert.strictEqual(coverText(null), "Ad playing, waiting for it to end");
-  assert.strictEqual(coverText(0), "Ad ending", "its count run out before Twitch's player said it's over");
-  assert.strictEqual(coverText(23000, "paused"), "Ad paused, 0:23 left");
-  assert.strictEqual(coverText(23000, "stalled"), "Ad loading, 0:23 left");
-  assert.strictEqual(coverText(null, "paused"), "Ad paused");
-});
 
-test("the cover blacks out the player with the time, hides the label, and comes off cleanly", () => {
+test("the label never covers the player nor takes a click: it is the only thing drawn", () => {
   const banner = new Banner();
-  const player = fake("player");
-  banner.show(player, "Waiting for ad-free feed");
-  banner.cover(player, "Ad ends in 0:23");
-  banner.show(player, null); // (the label is not shown under the cover)
-  assert.deepStrictEqual(player.children, [banner.host]);
-  assert.ok(banner.coverBox.classList.contains("on"));
-  assert.strictEqual(banner.time.textContent, "Ad ends in 0:23");
-  assert.strictEqual(banner.label.hidden, true);
-  banner.cover(player, "Ad ends in 0:23"); // every half second: nothing drawn again
-  assert.strictEqual(player.appends, 1);
-  banner.cover(player, null);
-  banner.show(player, null);
-  assert.ok(!banner.coverBox.classList.contains("on"));
-  assert.deepStrictEqual(player.children, [], "nothing left over the player");
-});
-
-test("while the cover is on, nothing on the player takes a click, and its hotkeys don't work", () => {
-  const { typing, hotkey, COVER_KEYS } = require("../content/ad-banner.js");
-  assert.strictEqual(require("../content/ad-banner.js").passes, undefined, "no part of the player is let through");
-  for (const type of ["click", "dblclick", "mousedown", "mouseup", "pointerdown", "pointerup", "auxclick", "wheel"]) {
-    assert.ok(COVER_STOPS.includes(type), type);
-  }
-  for (const type of ["keydown", "keypress", "keyup"]) assert.ok(COVER_KEYS.includes(type), type);
-  // (an element whose closest() answers from the selectors it is inside)
-  const at = (...inside) => ({ closest: (selector) => (inside.some((part) => selector.includes(part)) ? {} : null) });
-  assert.ok(typing(at("textarea")), "a field goes on taking keys");
-  assert.ok(typing(at("input")));
-  assert.ok(typing({ isContentEditable: true, closest: () => null }), "the chat (contenteditable, any kind)");
-  assert.ok(!typing(at()));
-  assert.ok(!typing(null));
-  const page = { body: { id: "body" }, documentElement: { id: "html" } };
-  const inPlayer = at();
-  const player = { contains: (node) => node === inPlayer };
-  assert.ok(hotkey(page.body, player, page), "a key with nothing focused works the player: kept from the page");
-  assert.ok(hotkey(page.documentElement, player, page));
-  assert.ok(hotkey(inPlayer, player, page), "a key on the player");
-  assert.ok(!hotkey(at(), player, page), "a key in a menu or dialog of the page goes on working (Escape, arrows)");
-  assert.ok(!hotkey({ isContentEditable: true, closest: () => null }, player, page), "typing in the chat");
-  assert.ok(!hotkey(null, player, page));
-  const banner = new Banner();
-  assert.strictEqual(banner.host.style.set["pointer-events"], "none !important", "the banner itself takes no click");
-});
-
-test("Twitch's own ad count read from its label", () => {
-  const AdBanner = require("../content/ad-banner.js");
-  assert.strictEqual(AdBanner.twitchLeft("Ad (0:25)"), 25);
-  assert.strictEqual(AdBanner.twitchLeft("Ad 1 of 3 : (1:05)"), 65);
-  assert.strictEqual(AdBanner.twitchLeft("Twitch Ad 2 of 3 : (0:09)"), 9);
-  assert.strictEqual(AdBanner.twitchLeft("0:00"), 0);
-  assert.strictEqual(AdBanner.twitchLeft(""), null);
-  assert.strictEqual(AdBanner.twitchLeft(undefined), null);
+  assert.strictEqual(banner.host.style.set["pointer-events"], "none !important");
+  assert.strictEqual(Object.keys(require("../content/ad-banner.js")).sort().join(), "Banner,labelText,typing");
 });

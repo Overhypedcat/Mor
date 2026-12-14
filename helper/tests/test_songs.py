@@ -27,6 +27,16 @@ class ShazamAnswerTests(unittest.TestCase):
         for odd in ([{}], [{"offset": "81"}], [{"offset": -1}], [], None, ["x"]):
             self.assertIsNone(songs.song_of({"matches": odd, "track": {"key": "1", "title": "T"}}).offset)
 
+    def test_sound_effects_are_not_songs(self):
+        for artist, title in (("Sound FX", "School Auditorium Crowd Applause and Cheering"), ("SFX", "Airhorn"),
+                              ("Sound Effects", "Crowd"), ("x", "Sound Effect Library - Applause"),
+                              ("sound fx", "Cheer")):
+            self.assertTrue(songs.is_sound_effect(Song("1", title, artist)), artist)
+        for artist, title in (("Gorillaz", "Feel Good Inc"), ("Soundgarden", "Black Hole Sun"),
+                              ("The Sound", "Effects of Love"), ("Sfxy", "Song")):
+            self.assertFalse(songs.is_sound_effect(Song("1", title, artist)), artist)
+        self.assertFalse(songs.is_sound_effect(None))
+
     def test_nothing_known(self):
         self.assertIsNone(songs.song_of({"matches": []}))
         self.assertIsNone(songs.song_of({"track": {"title": "no key"}}))

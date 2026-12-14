@@ -28,22 +28,38 @@ const MorAutoplay = (() => {
       this.lastInput = now;
     }
 
-    // The video paused: the viewer's own pause if it came right after their click or key (it stays paused).
+    // The video paused: the viewer's own pause if it came right after their click or key (it stays paused). One that
+    // came with no input while the video had run out of picture (readyState under HAVE_FUTURE_DATA) is Twitch's
+    // player stopping itself (a break waited out on empty pieces); any other (a media key, earbuds) is the viewer's.
     paused(video, now) {
       const load = this.loads.get(video);
-      if (load && now - this.lastInput < INPUT_MS) load.viewer = true;
+      if (!load) return;
+      if (now - this.lastInput < INPUT_MS) load.viewer = true;
+      load.starved = !load.viewer && video.readyState < 3;
     }
 
     // The video plays again (the viewer's pause, if it was one, is over; a later pause is weighed afresh).
     played(video) {
       const load = this.loads.get(video);
-      if (load) load.viewer = false;
+      if (load) {
+        load.viewer = false;
+        load.starved = false;
+      }
     }
 
-    // The viewer paused this video another way (a media key, under the ad cover): theirs, as a paused() one.
+    // Whether this video is paused because Twitch's player stopped itself when it ran out of picture.
+    stoppedItself(video) {
+      const load = video && this.loads.get(video);
+      return Boolean(load && load.starved && !load.viewer && video.paused);
+    }
+
+    // The viewer paused this video another way (a media key): theirs, as a paused() one.
     byViewer(video) {
       const load = this.loads.get(video);
-      if (load) load.viewer = true;
+      if (load) {
+        load.viewer = true;
+        load.starved = false;
+      }
     }
 
     // Whether the viewer has this video's stream paused.

@@ -427,6 +427,30 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(self.tracker.retry[0], self.recognized)  # the other copies next, without asking Shazam
         self.assertEqual(list(self.tracker._copies(self.recognized)), ["wrong"])
 
+    def test_a_copy_whose_cancellers_hear_none_of_the_song_is_changed_at_once(self):
+        self.hear(10, 9)
+        self.step(0)
+        for second in range(relay.LOST_S):  # (found in step now and then by chance: no matter)
+            self.now += 1
+            self.tracker.removal(0.0, 1, [0.0, 0.01])
+        self.hear(19, relay.FOLLOW_S)
+        self.tracker.next_at = self.now
+        self.tracker.look()
+        self.assertIsNone(self.tracker.playing)
+        self.assertEqual(self.tracker.poor, {("k", "right")})
+        self.assertTrue(self.problems[-1].startswith("Song not removed | YouTube's copy of Artist - Song lost the song"))
+
+    def test_a_copy_one_ear_hears_or_that_hears_it_again_stays(self):
+        self.hear(10, 9)
+        self.step(0)
+        for heard in ([0.0, 0.0], [0.0, 0.0], [0.9, 0.0], [0.0, 0.0], [0.0, 0.0], None):
+            self.now += 1
+            self.tracker.removal(0.0, 0, heard)
+        self.hear(19, relay.FOLLOW_S)
+        self.tracker.next_at = self.now
+        self.tracker.look()
+        self.assertEqual(self.tracker.playing.video_id, "right")
+
     def test_a_copy_that_takes_the_song_out_stays(self):
         self.hear(10, 9)
         self.step(0)
@@ -529,6 +553,16 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(steps[-2:], ["Checking known songs", "Listening in"])
         # (counted down to the next clip, never a rest)
         self.assertEqual(self.untils, [("step", relay.listen_wait() - 5), ("step", relay.listen_wait() - 5 - relay.KNOWN_S)])
+
+    def test_a_sound_effect_kept_among_the_songs_heard_before_is_not_taken_out_again(self):
+        effect = Song("fx", "Crowd Applause", "Sound FX")
+        self.hear(10, 9)
+        self.library.before = [(effect, "right", "nowhere")]
+        with mock.patch.object(relay.align, "known", return_value=(0, 40.0)):
+            self.assertIsNone(self.tracker._known())
+        self.library.before = [(self.recognized, "right", "nowhere")]
+        with mock.patch.object(relay.align, "known", return_value=(0, 40.0)):
+            self.assertEqual(self.tracker._known(), self.recognized)
 
     def test_follows_the_song_when_it_jumps(self):
         # the streamer skipped ahead, or their version of the song is arranged differently from the copy

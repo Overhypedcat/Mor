@@ -126,3 +126,38 @@ test("a pause the page knows is the viewer's another way (under the ad cover) st
   v.paused = false;
   assert.strictEqual(s.viewerPaused(v), false);
 });
+
+test("a pause with no input while the video ran out of picture is Twitch's player stopping itself", () => {
+  const s = new Starter();
+  const v = { paused: false, readyState: 4 };
+  s.loaded(v, 0, "a");
+  v.paused = true;
+  v.readyState = 2; // (a break waited out on empty pieces)
+  s.paused(v, 60000);
+  assert.strictEqual(s.stoppedItself(v), true);
+  assert.strictEqual(s.viewerPaused(v), false);
+  v.paused = false;
+  v.readyState = 4;
+  s.played(v);
+  assert.strictEqual(s.stoppedItself(v), false, "playing again: weighed afresh at the next pause");
+});
+
+test("a pause with no input while the video could play (a media key, earbuds' button) is the viewer's: never undone", () => {
+  const s = new Starter();
+  const v = { paused: false, readyState: 4 };
+  s.loaded(v, 0, "a");
+  v.paused = true;
+  s.paused(v, 60000);
+  assert.strictEqual(s.stoppedItself(v), false);
+});
+
+test("a click or key right before a pause makes it the viewer's, picture or not", () => {
+  const s = new Starter();
+  const v = { paused: false, readyState: 2 };
+  s.loaded(v, 0, "a");
+  s.input(59500);
+  v.paused = true;
+  s.paused(v, 60000);
+  assert.strictEqual(s.stoppedItself(v), false);
+  assert.strictEqual(s.viewerPaused(v), true);
+});

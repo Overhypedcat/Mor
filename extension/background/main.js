@@ -36,8 +36,10 @@ const AD_LOG_START_MS = 60000;
 const AD_LOG_HELPER = "2.0.1"; // the first helper that keeps them
 const RELOAD_WAIT_MS = 6000;
 const PAGE_SWITCH_WAIT_MS = 1000; // the ad blocker's switch, told to the page before it loads again
-const STREAM_PLAYING_MS = 6000; // a stream being played asks for a playlist every ~2 seconds
 const blockers = new Map(); // tabId -> the tab's ad blocker (background/adblock.js)
+// tabId -> the headers of the page's own asks to Twitch's GQL (its login, client version and session, integrity):
+// the ad blocker's token asks carry them too, as vaft's do
+const gqlHeaders = new Map();
 const recentPlaylists = new Map(); // tabId -> its latest playlists as Twitch sent them and as served, for a report
 const KEPT_PLAYLISTS = 30;
 const PLAYLIST_CHARS = 8000; // of each, kept for a report
@@ -506,6 +508,7 @@ browser.tabs.onRemoved.addListener((tabId) => {
   decidedAs.delete(tabId);
   pageTokens.delete(tabId);
   blockers.delete(tabId);
+  gqlHeaders.delete(tabId);
   recentPlaylists.delete(tabId);
   leaveTunnel(tabId);
 });
@@ -677,7 +680,8 @@ function decideUnlock(details, channel, startsOver = false) {
     if (blocker) return { error: blocker === "off" ? null : blocker, local: true };
     noteUnlock(tabId, { via: false, checking: true });
     // (inUse: another tab's video goes through the tunnel, so a failed ask mustn't stop it or move it elsewhere;
-    // adblock: the ask's token as the popout player's, which Twitch gives fewer ads, as the page's own)
+    // adblock: the ask's token as the page's own is while the ad blocker is on, the embed player's without a device
+    // id, which Twitch gives fewer pre-rolls: the player plays this token's stream)
     return helper.ask({ type: "unlock", channel, token, inUse: [...vpnTabs].some(([id, entry]) => id !== tabId || entry.channel !== channel),
       adblock: settings.adblock }, UNLOCK_WAIT_MS);
   })();
@@ -739,6 +743,20 @@ browser.proxy.onError.addListener((error) => {
 
 // the ad blocker
 
+// The headers the page sends with its own asks to Twitch's GQL. (Each of the page's own asks replaces the last one's:
+// after logging out, the old login is gone with the next ask; an ask without the page's session id, another
+// extension's, changes nothing once the page's are known.)
+browser.webRequest.onBeforeSendHeaders.addListener((details) => {
+  if (details.tabId < 0) return; // Mor's own asks
+  const seen = {};
+  for (const header of details.requestHeaders || []) {
+    const name = header.name.toLowerCase();
+    if (MorAdblock.PAGE_HEADERS[name] && header.value) seen[name] = header.value;
+  }
+  if (Object.keys(seen).length === 0) return;
+  if (seen["client-session-id"] || !gqlHeaders.has(details.tabId)) gqlHeaders.set(details.tabId, seen);
+}, { urls: ["https://gql.twitch.tv/*"] }, ["requestHeaders"]);
+
 // Each live playlist a tab's player asks for goes through that tab's blocker, which hands the player one without ads.
 browser.webRequest.onBeforeRequest.addListener((details) => {
   if (!settings.adblock || details.tabId < 0) return {}; // (below 0: Mor's own asks for the ad-free streams)
@@ -776,6 +794,29 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
   };
   return {};
 }, { urls: PLAYLIST_URLS }, ["blocking"]);
+
+// An ad segment of a playlist the ad blocker handed on is answered with an empty clip (vaft's): the player holds the
+// stream's last frame, silent, through the ad. (Its own request goes out as Twitch's player made it.)
+const BLANK = MorAdblock.blankBytes();
+const isBlankRequest = (details) => settings.adblock && details.tabId >= 0 && blockers.has(details.tabId)
+  && blockers.get(details.tabId).isBlank(details.url);
+browser.webRequest.onBeforeRequest.addListener((details) => {
+  if (!isBlankRequest(details)) return {};
+  const filter = browser.webRequest.filterResponseData(details.requestId);
+  filter.ondata = () => { /* the ad's own bytes: dropped */ };
+  filter.onerror = () => { /* the request itself failed: as it would have for the ad */ };
+  filter.onstop = () => {
+    try {
+      filter.write(BLANK);
+      filter.close();
+    } catch (error) { /* the player gave the request up */ }
+  };
+  return {};
+}, { urls: ["*://*.ttvnw.net/*", "*://*.live-video.net/*"] }, ["blocking"]);
+browser.webRequest.onHeadersReceived.addListener((details) => {
+  if (!isBlankRequest(details)) return {};
+  return { responseHeaders: details.responseHeaders.filter((h) => h.name.toLowerCase() !== "content-length") };
+}, { urls: ["*://*.ttvnw.net/*", "*://*.live-video.net/*"] }, ["blocking", "responseHeaders"]);
 
 // Twitch's own ad server (banner and display ads) is refused.
 browser.webRequest.onBeforeRequest.addListener(
@@ -929,7 +970,7 @@ function blockerFor(tabId) {
   if (!blocker) {
     blocker = new MorAdblock.Blocker({ http: adHttpFor(tabId), log: (text) => noteAds(tabId, text),
       changed: () => tellAds(tabId), blocked: () => countBlockedBreak(tabId), detailed: () => adLogDetailed, restart: () => restartPlayer(tabId, blocker),
- });
+      pageHeaders: () => gqlHeaders.get(tabId) || {} });
     blockers.set(tabId, blocker);
     // (a request can come in after its tab closed, when nothing would take its blocker away again)
     const made = blocker;
@@ -940,8 +981,8 @@ function blockerFor(tabId) {
   return blocker;
 }
 
-// The ad blocker's banner on the tab's player: its words while an ad is being blocked, and when they end by
-// themselves (no playlist with an ad in it since).
+// The ad blocker's label on the tab's player: its words while an ad break is on, and with the stream held, when
+// the ad is over (the page counts down to it).
 function tellAds(tabId) {
   const tab = tabs.get(tabId);
   if (!tab) return;
@@ -950,12 +991,12 @@ function tellAds(tabId) {
   try {
     const shown = status && status.onPlayer;
     tab.port.postMessage({ type: "ads", on: Boolean(settings.adblock), banner: shown ? status.banner : null,
-      until: shown ? status.bannerUntil : 0, cover: status ? status.cover : null });
+      until: shown ? status.until : 0, endsAt: shown ? status.endsAt : null });
   } catch (error) { /* the page is going away */ }
 }
 
-// The ad blocker's own asks (the tokens and playlists of the ad-free streams): without the user's login, never from
-// the cache, each given up after REQUEST_MS.
+// The ad blocker's own asks (the tokens and playlists of the ad-free streams): without cookies (the login goes as
+// the page's own header, pageHeaders), never from the cache, each given up after AD_REQUEST_MS.
 const adHttp = {
   async request(url, init, signal) {
     if (noAdFreeCopies) throw new Error("switched off for a test (debugAdNoCopy)");
@@ -1009,21 +1050,6 @@ function adHttpFor(tabId) {
   };
 }
 
-// Whether the stream a tab is playing now is numbered apart from Twitch's own (after a blocked break), or about to
-// be (an ad in it, an ad-free stream being looked for): switched off there, its player would see its numbers jump.
-function stitched(blocker) {
-  const now = Date.now();
-  for (const session of blocker.sessionsByVariant.values()) {
-    if (now - session.lastSeen >= STREAM_PLAYING_MS) continue; // (a stream watched earlier in the tab)
-    if (session.searching) return true;
-    // (an ad only marked, with no ad in the video, changes nothing in the numbering)
-    for (const quality of session.qualities.values()) if (quality.swappingAds) return true;
-    if (session.numbering.sequenceOffset !== 0 || session.numbering.discontinuityOffset !== 0) return true;
-    for (const stitcher of session.stitchers.values()) if (stitcher.rewriting) return true;
-  }
-  return false;
-}
-
 // One press of the ad blocker's switch at a time, in the order pressed (two hubs can be open): each is a whole step,
 // saved and its stream started again, before the next begins.
 let adblockToggles = Promise.resolve();
@@ -1049,7 +1075,6 @@ async function switchAdblock(askedFor) {
   // own token request, content/token-type.js, told first: it reads the switch at once when the page loads)
   const reloading = tabs.has(own) && tabs.get(own).channel;
   if (reloading) await tellPageSwitch(own, settings.adblock);
-  // (switched off: the pages are told first, so a covered ad's cover and mute come off before the reload)
   if (!settings.adblock) switchedOff(own);
   if (reloading) await reloaded(own);
 }
@@ -1058,7 +1083,7 @@ function switchedOff(own) {
   // (a player in a page that isn't Twitch's has a blocker too, and no entry in tabs)
   for (const [tabId, blocker] of blockers) {
     const reloaded = tabId === own && tabs.has(tabId) && tabs.get(tabId).channel;
-    if (!reloaded && stitched(blocker)) browser.tabs.reload(tabId).catch(() => { /* the tab has closed */ });
+    if (!reloaded && blocker.inBreak()) browser.tabs.reload(tabId).catch(() => { /* the tab has closed */ });
   }
   const had = [...blockers.keys()];
   blockers.clear();
@@ -1191,13 +1216,6 @@ browser.runtime.onMessage.addListener((message, sender) => {
       }
       if (settings.adblock && sender && sender.tab && typeof message.text === "string") {
         noteAds(sender.tab.id, `Player: ${message.text.slice(0, 600)}`);
-        // (the page couldn't follow Twitch's player: the hub says so until a cover works)
-        const blocker = blockers.get(sender.tab.id);
-        const lost = /^Twitch's player: (?:couldn't be found|its ad events couldn't be listened to) \((.*)\)/.exec(message.text);
-        if (blocker && lost) blocker.report("cover", lost[1]);
-        if (blocker && (message.text.startsWith("Ad on Twitch's player") || message.text.startsWith("Twitch's player: found"))) {
-          blocker.coverWorks();
-        }
       }
       return undefined;
     case "report":

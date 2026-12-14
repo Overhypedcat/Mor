@@ -547,7 +547,7 @@ const OWN_1080 = "https://euc1.playlist.ttvnw.net/v1/playlist/own-1080.m3u8";
 const OTHER_1080 = "https://euc1.playlist.ttvnw.net/v1/playlist/site-1080.m3u8";
 
 // A tab watching a stream with the unlock off, and Twitch answering the ad blocker's asks for the stream as the
-// 'site' player type with an ad-free one.
+// 'site' player type (on Android) with an ad-free one.
 async function watching(saved = {}) {
   const m = load({ saved });
   await m.ask({ type: "toggle-unlock", tabId: 1 });
@@ -569,26 +569,33 @@ async function watching(saved = {}) {
   return { m, port };
 }
 
-// An ad break in tab 1's stream (at playlist address own) answered with a copy: the ad first goes to the player
-// (covered), the copies are asked for and read, and once one has been free of the ad long enough (moved back in time
-// here) it plays in the ad's place. -> that poll's playlist
-async function copyPlaying(m, own = OWN_1080) {
+// Tab 1's stream (at playlist address own) played a while, its other feeds asked for then; the blocker's streams'
+// first polls moved back in time here, as the feeds are asked for only once a stream has played a few seconds.
+async function feedsKept(m, own = OWN_1080) {
   await finish(m.playlist(1, own), Playlists.media("n", 100, "llll", false));
-  await finish(m.playlist(1, own), Playlists.media("n", 102, "llla", true));
-  await vm.runInContext(`(async () => {
-    const b = blockers.get(1);
-    const s = [...new Set(b.sessionsByVariant.values())].find((x) => !x.standalone);
-    for (const t of MorAdblock.COPY_TYPES) b.askCopy(s, t, Date.now());
-    await Promise.all([...s.copies.values()].map((c) => c.asking));
-  })()`, m.context);
-  m.copyAt = 105;
-  await finish(m.playlist(1, own), Playlists.media("n", 103, "llla", true));
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  vm.runInContext(`for (const s of new Set(blockers.get(1).sessionsByVariant.values())) {
-    if (s.breakStartedAt != null) s.breakStartedAt -= 20000;
-    for (const c of s.copies.values()) for (const r of c.reads.values()) if (r.cleanSince != null) r.cleanSince -= 20000;
-  }`, m.context);
-  return finish(m.playlist(1, own), Playlists.media("n", 104, "llla", true));
+  vm.runInContext(`for (const s of new Set(blockers.get(1).streams.values())) if (s.firstPoll != null) s.firstPoll -= 10000;`,
+    m.context);
+  await finish(m.playlist(1, own), Playlists.media("n", 101, "llll", false));
+  await vm.runInContext(`Promise.allSettled([...new Set(blockers.get(1).streams.values())]
+    .flatMap((s) => [...s.asking.values()]))`, m.context);
+}
+
+// ...and then an ad break, answered with the site feed read free of the ad. -> that poll's playlist
+async function feedPlaying(m, own = OWN_1080) {
+  await feedsKept(m, own);
+  return finish(m.playlist(1, own), Playlists.media("n", 102, "llla", true));
+}
+
+// The player's request for a video piece in tab 1, as the ad blocker answers it: the bytes the player gets, or null
+// when it's left to Twitch.
+function pieceServed(m, url, tabId = 1) {
+  const filters = m.filters.length;
+  m.browser.webRequest.onBeforeRequest.listeners[3]({ url, tabId, requestId: "piece" });
+  if (m.filters.length === filters) return null;
+  const filter = m.filters.at(-1);
+  filter.ondata({ data: new TextEncoder().encode("the ad's own bytes").buffer });
+  filter.onstop();
+  return filter.written[0];
 }
 
 // What a stream loading asks of Twitch ahead of its breaks: every other player's token and list of qualities.
@@ -603,46 +610,42 @@ test("the ad blocker: a playlist without ads goes to the player as Twitch sent i
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   assert.strictEqual(state.adblockOn, true); // on from the start
   assert.strictEqual(state.ads.activity, "No ads so far");
-  same(port.sent.filter((x) => x.type === "ads").at(-1), { type: "ads", on: true, banner: null, until: 0, cover: null });
+  same(port.sent.filter((x) => x.type === "ads").at(-1), { type: "ads", on: true, banner: null, until: 0, endsAt: null });
 });
 
-test("the ad blocker: an ad goes to the player covered until a copy is proven free of it, then the copy plays and the player says so", async () => {
+test("the ad blocker: an ad is replaced by a feed of the stream asked for before the break, and the player says so", async () => {
   const { m, port } = await watching();
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
-  const first = await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llla", true));
-  assert.ok(first.includes("/ads/") && first.includes("stitched-ad"), "the ad, its markers kept: the page covers it");
-  assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).ads.activity, "Ad covered");
-  const served = await copyPlaying(m);
-  assert.ok(served.includes(Playlists.segment("site", 108)), served);
-  assert.ok(!served.includes("stitched-ad") && served.includes('CLASS="twitch-stream-source"'));
+  const served = await feedPlaying(m);
+  assert.ok(served.includes(Playlists.segment("site", 101)) && !served.includes("/ads/"), served);
+  assert.ok(!served.includes("stitched-ad"));
   assert.ok(m.fetched.some((x) => x.startsWith("POST https://gql.twitch.tv/gql")));
   assert.ok(m.fetched.includes(`GET ${OTHER_1080}`));
   const told = port.sent.filter((x) => x.type === "ads").at(-1);
   assert.strictEqual(told.banner, "Blocking ads (1080p)");
   assert.ok(told.until > 0 && told.on === true);
+  assert.strictEqual(told.endsAt, null, "no count while the ad is replaced");
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   assert.strictEqual(state.ads.activity, "Blocking ads (1080p)");
   const log = await m.ask({ type: "adblock-log" });
-  assert.ok(log.some((line) => line.includes("tab 1") && line.includes("Playing site@android~anon 1920x1080 in the ad's place")));
+  assert.ok(log.some((line) => line.includes("tab 1") && line.includes("Playing the site@android feed")), log.join("\n"));
 });
 
-test("the ad blocker: no ad-free stream to be had is said in the hub, and the ad plays (covered)", async () => {
+test("the ad blocker: no ad-free feed to be had is said in the hub, and the stream holds its last picture", async () => {
   const { m } = await watching();
-  m.fetch = async () => ({ status: 403, text: async () => "no" });
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
-  // (Twitch refuses every copy: asked, and refused, before the break)
-  await vm.runInContext(`(async () => {
-    const b = blockers.get(1);
-    const s = [...new Set(b.sessionsByVariant.values())].find((x) => !x.standalone);
-    for (const t of MorAdblock.COPY_TYPES) b.askCopy(s, t, Date.now());
-    await Promise.all([...s.copies.values()].map((c) => c.asking));
-  })()`, m.context);
+  m.fetch = async (url, init) => { m.fetched.push(`${init.method} ${url}`); return { status: 403, text: async () => "no" }; };
+  await feedsKept(m); // (Twitch refuses every other feed: asked, and refused, before the break)
   const served = await finish(m.playlist(1, OWN_1080), Playlists.media("n", 102, "llaa", true));
-  assert.ok(served.includes("/ads/") && served.includes(Playlists.segment("n", 103)), served);
+  assert.ok(served.includes(Playlists.segment("n", 103)), served);
+  assert.ok(served.includes("https://edge.example/ads/n104.ts"), "the ad's segments keep their addresses...");
+  const piece = pieceServed(m, "https://edge.example/ads/n104.ts");
+  assert.strictEqual(new TextDecoder().decode(piece.slice(4, 8)), "ftyp", "...and are answered with the empty clip");
+  assert.strictEqual(pieceServed(m, Playlists.segment("n", 103)), null, "the stream's own pieces are left alone");
+  assert.strictEqual(pieceServed(m, "https://edge.example/ads/n104.ts", 2), null, "and other tabs'");
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   const [short, story] = state.ads.problem.split(" | ");
   assert.strictEqual(short, "No ad-free feed");
-  assert.match(story, /no other feed of the stream could be had from Twitch/);
+  assert.match(story, /no other feed was ready before the break/);
+  assert.strictEqual(state.ads.banner, "No ad-free feed found");
 });
 
 test("the ad blocker: what isn't a playlist, Mor's own asks and other files are left alone", async () => {
@@ -656,7 +659,7 @@ test("the ad blocker: what isn't a playlist, Mor's own asks and other files are 
 
 test("the ad blocker: a playlist that can't be worked on goes to the player as it is, and the hub says why", async () => {
   const { m } = await watching();
-  vm.runInContext("MorHls.parseMedia = () => { throw new Error('odd playlist'); };", m.context);
+  vm.runInContext("MorHls.lines = () => { throw new Error('odd playlist'); };", m.context);
   const text = Playlists.media("n", 100, "llll", false);
   assert.strictEqual(await finish(m.playlist(1, OWN_1080), text), text);
   const state = await m.ask({ type: "hub-state", tabId: 1 });
@@ -672,7 +675,7 @@ test("the ad blocker: a live playlist at an address Mor doesn't know is said, as
 
 test("the ad blocker: Twitch's ad server is refused, and a rewritten playlist loses its stated length", async () => {
   const { m } = await watching();
-  same(m.browser.webRequest.onBeforeRequest.listeners[3]({ url: "https://edge.ads.twitch.tv/ads", tabId: 1 }), { cancel: true });
+  same(m.browser.webRequest.onBeforeRequest.listeners[4]({ url: "https://edge.ads.twitch.tv/ads", tabId: 1 }), { cancel: true });
   const headers = [{ name: "Content-Length", value: "10" }, { name: "Content-Type", value: "application/vnd.apple.mpegurl" }];
   same(m.browser.webRequest.onHeadersReceived.listeners[0]({ url: OWN_1080, tabId: 1, responseHeaders: headers }),
     { responseHeaders: [headers[1]] });
@@ -688,9 +691,9 @@ test("the ad blocker: switched off, nothing is looked at or refused; the switch 
   assert.strictEqual(state.ads, null);
   assert.strictEqual(m.stored.adblock, false);
   same(m.reloaded, [1]);
-  same(port.sent.filter((x) => x.type === "ads").at(-1), { type: "ads", on: false, banner: null, until: 0, cover: null }); // its banner goes
+  same(port.sent.filter((x) => x.type === "ads").at(-1), { type: "ads", on: false, banner: null, until: 0, endsAt: null }); // its banner goes
   assert.strictEqual(m.playlist(1, OWN_1080), null);
-  same(m.browser.webRequest.onBeforeRequest.listeners[3]({ url: "https://edge.ads.twitch.tv/ads", tabId: 1 }), {});
+  same(m.browser.webRequest.onBeforeRequest.listeners[4]({ url: "https://edge.ads.twitch.tv/ads", tabId: 1 }), {});
   const filters = m.filters.length;
   same(m.usher(1, "someone"), {});
   assert.strictEqual(m.filters.length, filters); // with the unlock off too, the list of qualities isn't read
@@ -710,9 +713,12 @@ test("the ad blocker: a new page in the tab, or the tab closing, forgets its str
 test("the ad blocker: for trying it out, a stream's newest segments can be made an ad", async () => {
   const { m } = await watching();
   m.browser.storage.onChanged.fire({ debugFakeAd: { newValue: 2 } }, "local");
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 96, "llll", false).replace(/,live/g, ",live"));
+  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 96, "llll", false));
   const served = await finish(m.playlist(1, OWN_1080), Playlists.media("n", 98, "llll", false));
-  assert.ok(served.includes('ID="stitched-ad-test"') && served.includes(",Amazon|test-ad"), served); // an ad, for the cover
+  assert.ok(served.includes(",Amazon|test-ad"), served); // an ad...
+  const ad = served.split("\n")[served.split("\n").findIndex((line) => line.includes(",Amazon|test-ad")) + 1];
+  assert.ok(pieceServed(m, ad), "...served empty");
+  assert.ok(!served.includes('ID="stitched-ad-test"'), "its marker taken out");
   m.browser.storage.onChanged.fire({ debugFakeAd: {} }, "local");
   assert.ok((await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false))).length > 0);
 });
@@ -757,7 +763,7 @@ test("the ad blocker: switched off outside an ad, other tabs keep playing as the
 
 test("the ad blocker: the same stream's list of qualities asked for again mid-break keeps what the hub says", async () => {
   const { m } = await watching();
-  await copyPlaying(m);
+  await feedPlaying(m);
   m.usher(1, "someone"); // another ad blocker's ask, or the player's own second one
   await finish(m.filters.at(-1), Playlists.master("https://euc1.playlist.ttvnw.net/v1/playlist/again-1080.m3u8"));
   const state = await m.ask({ type: "hub-state", tabId: 1 });
@@ -776,10 +782,10 @@ test("the ad blocker: a switch Firefox couldn't save is not made, and says so", 
 test("the ad blocker: the list of qualities asked for again with the same playlists keeps their numbering", async () => {
   const { m } = await watching();
   await finish(m.playlist(1, OWN_1080), Playlists.media("n", 100, "llll", false));
-  const before = vm.runInContext("[...blockers.get(1).sessionsByVariant.values()][0]", m.context);
+  const before = vm.runInContext("[...blockers.get(1).streams.values()][0]", m.context);
   m.usher(1, "someone");
   await finish(m.filters.at(-1), Playlists.master(OWN_1080));
-  const after = vm.runInContext("[...blockers.get(1).sessionsByVariant.values()][0]", m.context);
+  const after = vm.runInContext("[...blockers.get(1).streams.values()][0]", m.context);
   assert.strictEqual(after, before);
 });
 
@@ -821,7 +827,7 @@ test("the ad blocker: its switch is answered only once the stream's page has loa
 
 test("the ad blocker: the hub tells of a stream playing on with no channel page open", async () => {
   const { m } = await watching();
-  await copyPlaying(m);
+  await feedPlaying(m);
   m.tab(1, null); // Twitch's front page, the stream in the small player
   const state = await m.ask({ type: "hub-state", tabId: 1 });
   assert.strictEqual(state.ads.banner, "Blocking ads (1080p)");
@@ -832,15 +838,21 @@ test("the ad blocker: the hub tells of a stream playing on with no channel page 
   assert.strictEqual((await m.ask({ type: "hub-state", tabId: 9 })).ads, null);
 });
 
-test("the ad blocker: switched off after a blocked break, a tab still on the ad-free stream's numbers starts again", async () => {
+test("the ad blocker: switched off, a tab whose stream is in a break starts again, one past its break doesn't", async () => {
   const { m } = await watching();
   m.tab(2, "other");
-  await copyPlaying(m);
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 110, "llll", false));
-  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 112, "llll", false)); // two clean: the break is over
+  await feedPlaying(m);
+  await m.ask({ type: "toggle-adblock", tabId: 2 });
+  same(m.reloaded.slice().sort(), [1, 2]); // (tab 1 on the other feed's numbers, tab 2 the one switched)
+  await m.ask({ type: "toggle-adblock", tabId: 2 });
+  m.reloaded.length = 0;
+  m.usher(1, "someone"); // (tab 1 loaded again)
+  await finish(m.filters.at(-1), Playlists.master(OWN_1080));
+  await feedPlaying(m);
+  await finish(m.playlist(1, OWN_1080), Playlists.media("n", 110, "llll", false)); // the break is over: its own playlist
   assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).ads.breaks, 1);
   await m.ask({ type: "toggle-adblock", tabId: 2 });
-  same(m.reloaded.slice().sort(), [1, 2]);
+  same(m.reloaded, [2]);
 });
 
 test("the ad blocker: switching goes on when a tab can't be started again, and leaves no listener behind", async () => {
@@ -919,7 +931,7 @@ test("the ad blocker and the 1440p unlock together: an ad in the unlocked stream
   // the ad blocker knows the stream by the tunnel's addresses, the ones the player asks for
   const clean = Playlists.media("n", 100, "llll", false);
   assert.strictEqual(await finish(m.playlist(1, vpn1440), clean), clean);
-  const out = await copyPlaying(m, vpn1440);
+  const out = await feedPlaying(m, vpn1440);
   assert.ok(out.includes("/site/"), out); // the copy's video in the ad's place
   assert.ok(!out.includes("stitched-ad"), out);
   const state = await m.ask({ type: "hub-state", tabId: 1 });
@@ -992,7 +1004,7 @@ test("an ad blocker report carries the blocker's state, the playlists and the lo
   same(reply, { path: "C:/Users/x/AppData/Local/Mor/reports/r ads" });
   assert.strictEqual(ask.kind, "ads");
   assert.strictEqual(ask.state.page.url, "https://www.twitch.tv/someone");
-  assert.strictEqual(ask.state.adblock.sessions[0].channel, "someone");
+  assert.strictEqual(ask.state.adblock.streams[0].channel, "someone");
   assert.strictEqual(ask.state.playlists.length, 1);
   assert.match(ask.state.playlists[0].got, /#EXTM3U/);
   assert.ok(ask.lines.some((line) => line.includes("Watching someone")));
@@ -1144,7 +1156,7 @@ test("an ad blocker report is of the stream the hub's ad line is about: the smal
   second.onMessage.fire({ type: "snapshot", id: snapshot.id, data: {} });
   await tick();
   const ask = m.natives.at(-1).sent.find((x) => x.type === "report");
-  assert.strictEqual(ask.state.adblock.sessions[0].channel, "other");
+  assert.strictEqual(ask.state.adblock.streams[0].channel, "other");
   m.helperSays({ type: "report", id: ask.id, path: "p" });
   await asked;
 });
@@ -1211,14 +1223,18 @@ test("an old helper's error about adding or removing a VPN server answers it", a
   }
 });
 
-test("the ad blocker's copies are asked for logged out, with a device of their own", async () => {
+test("the ad blocker's other feeds are asked for with the viewer's login, never with the page's device", async () => {
   const { m } = await watching();
+  const send = m.browser.webRequest.onBeforeSendHeaders.listeners[0];
+  send({ url: "https://gql.twitch.tv/gql", tabId: 1, requestHeaders: [{ name: "Authorization", value: "OAuth x" },
+    { name: "Client-Session-Id", value: "s" }, { name: "X-Device-Id", value: "page" }, { name: "Cookie", value: "c" }] });
+  send({ url: "https://gql.twitch.tv/gql", tabId: -1, requestHeaders: [{ name: "Authorization", value: "OAuth mor" }] });
   m.tokenHeaders.length = 0;
-  await copyPlaying(m);
+  await feedPlaying(m);
   assert.ok(m.tokenHeaders.length > 0);
   for (const headers of m.tokenHeaders) {
-    assert.strictEqual(headers.Authorization, undefined);
-    assert.strictEqual(headers["Client-Version"], undefined);
+    assert.strictEqual(headers.Authorization, "OAuth x");
+    assert.strictEqual(headers.Cookie, undefined);
     assert.match(headers["X-Device-Id"], /^[a-z0-9]{32}$/, "a device of its own");
   }
 });
@@ -1242,7 +1258,7 @@ test("a page the switch can't be written into still loads again", async () => {
 
 test("the ad blocker: the hub counts the breaks blocked since Mor was installed, kept across restarts", async () => {
   const { m } = await watching({ breaksBlocked: 41 });
-  await copyPlaying(m);
+  await feedPlaying(m);
   await finish(m.playlist(1, OWN_1080), Playlists.media("n", 110, "llll", false));
   await finish(m.playlist(1, OWN_1080), Playlists.media("n", 112, "llll", false)); // two clean: the break is over
   assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).ads.breaks, 42);

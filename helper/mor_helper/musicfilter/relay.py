@@ -72,6 +72,10 @@ FIT_PLACES = 8  # the latest places it's worked out from
 # 4 dB or so: measured 2026-12-07)
 POOR_DB = 2.0
 POOR_S = 15
+# a copy both of whose cancellers heard none of it (their gain under QUIET_VOLUME) LOST_S seconds running has lost the
+# song for good: in the user's logs to 2026-12-14 (481 copies) that came before a copy working again 0 times in 33
+# (a copy lined up by chance: 50 Cent - P.I.M.P., 2026-12-14, said "Removing song" while taking out nothing)
+LOST_S = 3
 JUMP = HOP  # the song's place moving by more than this: the cancellers start over there (keeping the shape)
 # the song's place found a few samples off from where it was is no move: lining up wavers that much with the voice
 # over it, and the shape already covers such a little delay; following each would cost the shape its fine tuning
@@ -277,6 +281,7 @@ class Tracker:
         self.removed = []
         self.removal_lock = threading.Lock()
         self.poor = set()
+        self.lost_s = 0  # seconds running both ears' cancellers heard none of the song (removal)
 
     def step(self):
         """One look, when it's due; called over and over by run(). A retry asked for comes first."""
@@ -405,12 +410,15 @@ class Tracker:
         slope = np.polyfit(x - x[0], y - y[0], 1)[0]
         self.rate = float(min(max(slope - 1.0, -follow.MAX_RATE), follow.MAX_RATE))
 
-    def removal(self, removed_db, clear=None):
-        """How far the tab's filter turned the stream's sound down the last second (dB), and how many times it found
-        the song in step with its copy then (None: not told), from another thread."""
+    def removal(self, removed_db, clear=None, heard=None):
+        """How far the tab's filter turned the stream's sound down the last second (dB), how many times it found the
+        song in step with its copy then (None: not told), and the gain each ear's canceller heard the song at ([left,
+        right], None: not told), from another thread."""
         with self.removal_lock:
             self.removed.append((self.clock(), float(removed_db), clear))
             self.removed = self.removed[-(POOR_S * 2):]
+            lost = heard is not None and all(g < QUIET_VOLUME for g in heard)
+            self.lost_s = self.lost_s + 1 if lost else 0
 
     def _not_removed(self, playing):
         """The song plays where its copy says, but the tab's filter has hardly turned anything down for POOR_S and
@@ -421,13 +429,16 @@ class Tracker:
         now = self.clock()
         with self.removal_lock:
             recent = [(db, clear) for at, db, clear in self.removed if now - at <= POOR_S]
-        if (now - self.playing_since < POOR_S + CHECK_S or len(recent) < POOR_S - 3
-                or max(db for db, _ in recent) >= POOR_DB or any(clear != 0 for _, clear in recent)):
+            lost = self.lost_s >= LOST_S
+        if not lost and (now - self.playing_since < POOR_S + CHECK_S or len(recent) < POOR_S - 3
+                         or max(db for db, _ in recent) >= POOR_DB or any(clear != 0 for _, clear in recent)):
             return False
         self.poor.add((playing.song.key, playing.video_id))
         with self.removal_lock:
             self.removed = []
-        log_poor = f"YouTube's copy of {playing.song} doesn't match the version playing"
+            self.lost_s = 0
+        log_poor = (f"YouTube's copy of {playing.song} lost the song (none of it heard for {LOST_S} s)" if lost
+                    else f"YouTube's copy of {playing.song} doesn't match the version playing")
         self._set(None, wait=0)
         self.on_problem(status.problem("Song not removed", f"{log_poor}, trying another"))
         self.retry = (playing.song, RETRIES)  # (the other copies, without asking Shazam)
@@ -682,7 +693,8 @@ class Tracker:
             except (OSError, ValueError):
                 prints.append(np.zeros(0, np.float16))  # a broken print: passed over, made again with its copy
         found, _ = align.known(heard, prints)
-        return before[found][0] if found is not None else None
+        song = before[found][0] if found is not None else None
+        return None if songs.is_sound_effect(song) else song  # (one kept before sound effects were passed over)
 
     def _try_again(self, song):
         """Have the next look (soon) try this song again, without asking Shazam. Tried enough that way (RETRIES
@@ -727,6 +739,8 @@ class Tracker:
         self.playing, self.misses, self.retry, self.routine, self.known_for = playing, 0, None, False, None
         self.longer = False  # (a song found or over: the next listening starts a round)
         self.playing_since, self.places = self.clock(), []
+        with self.removal_lock:
+            self.lost_s = 0  # (counted afresh for this copy)
         self.budget.leave(self)
         # a song just over: the next one is asked about after a moment (none before: at once)
         self.ask_at = self.clock() + wait if had and not playing else 0.0

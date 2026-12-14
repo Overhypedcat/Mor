@@ -10,14 +10,14 @@ mor-twitch (or "mor" if it's free)
 
 ## Summary (250 characters at most)
 
-Twitch ad blocker that hides ads under a muted cover or plays an ad-free copy in their place, removes streamers' music, turns loud moments down to your limit, and unlocks region-locked 1440p through your own VPN. Free and open source.
+Twitch ad blocker that plays an ad-free feed in the ad's place or holds the stream's last picture with the time left, removes streamers' music, turns loud moments down to your limit, and unlocks region-locked 1440p through your own VPN. Free and open source.
 
 ## Description
 
 Mor is a free, open-source Firefox extension for Twitch with four features: a Twitch ad blocker, a music remover, the Ear condom (a loudness limiter) and a 1440p unlock. Everything is controlled from Mor's toolbar button.
 
 **Twitch ad blocker: no pre-roll or mid-roll ads**
-Mor keeps the video ads Twitch puts into live streams out of sight and hearing. When Twitch's player starts an ad, Mor covers it black and turns its sound off at once, with Twitch's own time left on the cover, and lifts the cover the moment the stream is back. When Twitch has a copy of the stream free of the ad, Mor plays that copy in the ad's place and the cover comes off; when the copy gets the ad too, the cover comes back until the break ends. A small label on the player shows while a copy plays, with its quality. It works on every channel, needs only the extension, and leaves the page itself alone apart from the cover, so 7TV, BetterTTV and FrankerFaceZ keep working.
+Mor keeps the video ads Twitch puts into live streams out of sight and hearing. It keeps other feeds of the stream ready, and when Twitch puts an ad in, the first feed free of the ad plays in its place for the rest of the break. When none is free of it, the ad's pieces reach the player empty: the stream waits on its last picture, silent, and a small label at the top left of the player says so, with the ad's time left counting down. After the break the player is paused and played once, so the sound is in step. The player's controls always stay usable, in fullscreen too. It works on every channel, needs only the extension, and leaves the page alone apart from the label, so 7TV, BetterTTV and FrankerFaceZ keep working.
 
 **Music remover: take the songs out of a Twitch stream**
 Mor recognizes the song a streamer is playing (Shazam), fetches its clean copy from YouTube Music or YouTube, finds exactly where in the song the stream is, and subtracts the song from the stream's sound as it plays, matching the streamer's volume and EQ. The streamer's voice, the game and alerts stay. Switch it on per channel. What it's doing shows in Twitch's player controls, with a button to look for the song again.
@@ -35,12 +35,12 @@ Mor's toolbar button says what each feature is doing and, when something goes wr
 The music remover and the 1440p unlock work through a small helper program on your PC (Windows 10 and 11), which Firefox starts only while Mor needs it. It has no window and stops when you leave Twitch or close Firefox. Install it once: download Mor from https://github.com/Overhypedcat/Mor/releases/latest (Source code zip), unzip it, and double-click Install Mor.cmd. Mor's toolbar button shows these steps when the helper is missing. The ad blocker works without it.
 
 **Heads-up**
-- A break is covered whenever Twitch has no ad-free feed, often after a feed played its first few seconds; the cover says where the search for one stands, nothing on the player under it can be clicked, and Mor's toolbar button says why no feed was used. When Twitch changes how it delivers ads, some can get through until Mor is updated.
+- When Twitch has no ad-free feed, the stream waits on its last picture until the ad is over, and Mor's toolbar button says why no feed was used. When Twitch changes how it delivers ads, some can get through until Mor is updated.
 - Some songs won't be removed: niche songs Shazam doesn't know, or versions YouTube doesn't have (remixes, sped-up or live versions). Mor says so when it happens.
 - Loud music can leave faint traces, since Twitch re-encodes each stream's sound.
 - Your antivirus may flag the helper as unknown the first time (a false positive): it's built on your PC when you install it. The full source is on GitHub.
 
-**Privacy:** nothing about you is collected. Short clips of the stream's sound go to Shazam to name songs; songs are searched and downloaded from YouTube; the ad blocker asks Twitch for copies of the stream logged out, with a random device id of its own. Everything else (your VPN files, your Twitch login, song copies, logs and reports) stays on your PC. No account, no analytics, no telemetry.
+**Privacy:** nothing about you is collected. Short clips of the stream's sound go to Shazam to name songs; songs are searched and downloaded from YouTube; the ad blocker asks Twitch for other feeds of the stream with the login the Twitch page itself sends, and a random device id of its own. Everything else (your VPN files, your Twitch login, song copies, logs and reports) stays on your PC. No account, no analytics, no telemetry.
 
 Open source (MIT): https://github.com/Overhypedcat/Mor
 
@@ -84,12 +84,12 @@ The extension talks over native messaging (`mor_helper`) to a helper the user in
 What each permission is for:
 - `nativeMessaging`: the helper (song recognition and lining up; the VPN tunnel; writing the logs and the reports the user saves).
 - `webRequest`, `webRequestBlocking` on usher.ttvnw.net: the 1440p unlock reads Twitch's stream playlist and, when the user's VPN offers more qualities, replaces it with the one fetched through the VPN (`filterResponseData`).
-- `webRequest`, `webRequestBlocking` on Twitch's live playlists (`*.ttvnw.net`, `*.live-video.net`): the ad blocker reads each media playlist and, during an ad break, serves the player a copy of the same stream that is free of the ad, instead of the ad (`filterResponseData`); requests to Twitch's own ad server (`ads.twitch.tv`) are cancelled. A script in the page's own world listens to Twitch's player for the ads it plays (its `PlayerMetadata` events) so the page can cover them; after a break a copy played in, the page pauses and plays Twitch's player once so the sound is in step with the picture.
+- `webRequest`, `webRequestBlocking` on Twitch's live playlists and video pieces (`*.ttvnw.net`, `*.live-video.net`): the ad blocker reads each media playlist and, during an ad break, serves the player another feed of the same stream that is free of the ad, or answers each ad piece with an empty clip (`filterResponseData`); requests to Twitch's own ad server (`ads.twitch.tv`) are cancelled. `onBeforeSendHeaders` on gql.twitch.tv reads the login headers the page sends Twitch, to send them with the ad blocker's own asks to Twitch (kept in memory only). A script in the page's own world asks the page's own stream as Twitch's embed player. After a break, the page pauses and plays Twitch's player once so the sound is in step with the picture.
 - `proxy`: only the tab playing an unlocked stream has its `*.ttvnw.net` / `*.live-video.net` requests sent to the helper's local SOCKS tunnel (127.0.0.1); everything else goes direct.
 - `cookies` (twitch.tv): reads Twitch's own `auth-token` cookie for the one request the unlock makes to Twitch through the VPN; never stored.
 - `storage`: the user's per-channel filter choices, the ad blocker's, the Ear condom's and the unlock's switches, the Ear condom's limit, and the count of ad breaks blocked.
 - `tabs`: which Twitch tab the hub is about; reloading a stream when the unlock is switched.
-- Host permissions twitch.tv, ttvnw.net, live-video.net: the content scripts on Twitch (the player's sound through the AudioWorklets that remove the song and turn loud moments down; the ad blocker's label and cover on the player; playing a stream Twitch's player left paused when it loaded; `media-watch.js`, which only reads the times of the pieces the player hands its MediaSource, for the ad blocker's log) and the requests above.
+- Host permissions twitch.tv, ttvnw.net, live-video.net: the content scripts on Twitch (the player's sound through the AudioWorklets that remove the song and turn loud moments down; the ad blocker's label on the player; playing a stream Twitch's player left paused when it loaded; `media-watch.js`, which only reads the times of the pieces the player hands its MediaSource, for the ad blocker's log) and the requests above.
 
 Data collection (`websiteContent`): short clips of the Twitch stream's sound are sent to Shazam to recognize songs (by the helper). Nothing else leaves the user's PC except to the services listed in the privacy policy.
 

@@ -180,8 +180,8 @@ class HostTests(unittest.TestCase):
     def test_an_unlock_is_answered_with_its_id(self):
         told = []
 
-        def prober(channel, token, tunnel, in_use=False, popout=False):
-            told.append((in_use, popout))
+        def prober(channel, token, tunnel, in_use=False, as_page=False):
+            told.append((in_use, as_page))
             return {"master": "#EXTM3U", "qualities": ["1440p60"], "error": None, "port": 1, "server": "a"}
         h = host.Host(wire(), io.BytesIO(), prober=prober)
         h.writer = io.BytesIO()

@@ -12,9 +12,10 @@ telemetry. Its developer receives nothing from you.
   policy applies to what it receives.
 - **YouTube Music and YouTube (Google):** to remove a song, Mor searches for it by its name and artist and downloads
   its audio. Google's privacy policy applies to these searches and downloads.
-- **Twitch:** a few seconds after a stream starts playing, the ad blocker asks Twitch for that channel's stream the way Twitch's other
-  players do. These requests carry the channel's name and a random device id of their own, never your Twitch login
-  or anything of the Twitch page's own requests, and go to Twitch only. For the 1440p unlock, Mor asks Twitch for the stream you're watching through the VPN server you added,
+- **Twitch:** a few seconds after a stream starts playing, and every 10 minutes while it plays, the ad blocker asks
+  Twitch for that channel's stream the way Twitch's other players do. These requests carry the channel's name, a
+  random device id of their own, and the login headers the Twitch page itself sends Twitch (your Twitch login when
+  you're logged in), and go to Twitch only. For the 1440p unlock, Mor asks Twitch for the stream you're watching through the VPN server you added,
   sending your Twitch login (the same one Firefox already sends Twitch) to Twitch only. Twitch's privacy policy applies.
 - **Your VPN provider:** while a stream plays through the 1440p unlock, that tab's Twitch video goes through the VPN
   server you added. Your VPN provider's privacy policy applies.
@@ -24,7 +25,8 @@ Nothing else is sent anywhere.
 ## What stays on your PC
 
 - **Your Twitch login:** read from Firefox's own Twitch cookie when a stream starts, handed to the helper for that
-  one request, and never stored or logged by Mor.
+  one request; and, for the ad blocker, read from the Twitch page's own requests to Twitch and kept in memory while
+  the tab is open. Never stored or logged by Mor.
 - **Your VPN server files** (WireGuard `.conf`): kept in `%APPDATA%\Mor\vpn`, used only to start the tunnel, never
   uploaded.
 - **Song copies:** the songs' audio, kept in `%LOCALAPPDATA%\Mor\music` so a song heard before needn't be fetched

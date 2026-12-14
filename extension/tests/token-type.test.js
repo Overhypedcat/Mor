@@ -1,5 +1,5 @@
 // content/token-type.js (in the page's own world) and content/token-type-relay.js: the page's own access token
-// request for its main player goes out as the popout player while the ad blocker is on, nothing else changes, and
+// request for its main player goes out as the embed player while the ad blocker is on, nothing else changes, and
 // the page's fetch gets every request on as it was otherwise.
 const test = require("node:test");
 const assert = require("node:assert");
@@ -11,15 +11,15 @@ const { forcedBody, hook, OFF_KEY } = require("../content/token-type.js");
 const ask = (playerType, operationName = "PlaybackAccessToken") => ({ operationName,
   variables: { isLive: true, login: "someone", isVod: false, vodID: "", playerType, platform: "web" } });
 
-test("the main player's token request is asked as the popout player", () => {
+test("the main player's token request is asked as the embed player", () => {
   const body = forcedBody(JSON.stringify(ask("site")));
-  assert.strictEqual(JSON.parse(body).variables.playerType, "popout");
+  assert.strictEqual(JSON.parse(body).variables.playerType, "embed");
   assert.strictEqual(JSON.parse(body).variables.login, "someone");
 });
 
 test("in a batch, only the main player's token requests change", () => {
   const body = forcedBody(JSON.stringify([ask("frontpage"), ask("site"), { operationName: "Other", variables: { playerType: "site" } }]));
-  assert.deepStrictEqual(JSON.parse(body).map((o) => o.variables.playerType), ["frontpage", "popout", "site"]);
+  assert.deepStrictEqual(JSON.parse(body).map((o) => o.variables.playerType), ["frontpage", "embed", "site"]);
 });
 
 test("other requests, other players and bodies that aren't JSON are left alone", () => {
@@ -38,15 +38,27 @@ function fakePage(on = true) {
   return { page, calls, notes, set: (value) => { state = value; } };
 }
 
-test("the page's main player token request goes out as popout, said in the log, its own object untouched", () => {
+test("the page's main player token request goes out as embed, said in the log, its own object untouched", () => {
   const t = fakePage();
   const init = { method: "POST", body: JSON.stringify(ask("site")), headers: { a: "b" } };
   assert.strictEqual(t.page.fetch("https://gql.twitch.tv/gql", init), "answer");
-  assert.strictEqual(JSON.parse(t.calls[0].args[1].body).variables.playerType, "popout");
+  assert.strictEqual(JSON.parse(t.calls[0].args[1].body).variables.playerType, "embed");
   assert.strictEqual(t.calls[0].args[1].headers.a, "b");
   assert.strictEqual(JSON.parse(init.body).variables.playerType, "site");
   assert.strictEqual(t.calls[0].self, t.page);
   assert.strictEqual(t.notes.length, 1);
+});
+
+test("the changed token request goes without the page's device id, whatever form its headers take", () => {
+  const t = fakePage();
+  const body = JSON.stringify(ask("site"));
+  t.page.fetch("https://gql.twitch.tv/gql", { method: "POST", body, headers: { "X-Device-Id": "d", "Client-ID": "c" } });
+  t.page.fetch("https://gql.twitch.tv/gql", { method: "POST", body, headers: [["Device-ID", "d"], ["Authorization", "OAuth x"]] });
+  const map = new Map([["x-device-id", "d"], ["client-version", "v"]]);
+  t.page.fetch("https://gql.twitch.tv/gql", { method: "POST", body, headers: map });
+  t.page.fetch("https://gql.twitch.tv/gql", { method: "POST", body });
+  assert.deepStrictEqual(t.calls.map((c) => c.args[1].headers), [{ "Client-ID": "c" }, { Authorization: "OAuth x" },
+    { "client-version": "v" }, undefined]);
 });
 
 test("every other request reaches the page's fetch exactly as it was made", () => {
@@ -67,7 +79,7 @@ test("with the ad blocker off, the request goes out as the page made it", () => 
   assert.strictEqual(JSON.parse(t.calls[0].args[1].body).variables.playerType, "site");
   t.set(true);
   t.page.fetch("https://gql.twitch.tv/gql", { method: "POST", body: JSON.stringify(ask("site")) });
-  assert.strictEqual(JSON.parse(t.calls[1].args[1].body).variables.playerType, "popout");
+  assert.strictEqual(JSON.parse(t.calls[1].args[1].body).variables.playerType, "embed");
 });
 
 function relay(adblock) {
@@ -96,15 +108,15 @@ test("the relay keeps the ad blocker's switch where the page script reads it, an
   assert.strictEqual(r.stored.get(OFF_KEY), "1");
   r.listeners[0]({ adblock: { newValue: true } });
   assert.strictEqual(r.stored.has(OFF_KEY), false);
-  r.events["mor-note"]({ detail: "Page's own stream token asked as Twitch's popout player (was site)" });
+  r.events["mor-note"]({ detail: "Page's own stream token asked as Twitch's embed player (was site)" });
   assert.deepStrictEqual(JSON.parse(JSON.stringify(r.notes)),
-    [{ type: "media-note", text: "Page's own stream token asked as Twitch's popout player (was site)" }]);
+    [{ type: "media-note", text: "Page's own stream token asked as Twitch's embed player (was site)" }]);
 });
 
 test("the relay passes on only what the page script says, not other scripts' events", async () => {
   const r = relay(true);
   await settle();
   r.events["mor-note"]({ detail: "Anything at all" });
-  r.events["mor-note"]({ detail: "Couldn't ask the page's stream token as the popout player: frozen" });
-  assert.deepStrictEqual(r.notes.map((n) => n.text), ["Couldn't ask the page's stream token as the popout player: frozen"]);
+  r.events["mor-note"]({ detail: "Couldn't ask the page's stream token as the embed player: frozen" });
+  assert.deepStrictEqual(r.notes.map((n) => n.text), ["Couldn't ask the page's stream token as the embed player: frozen"]);
 });

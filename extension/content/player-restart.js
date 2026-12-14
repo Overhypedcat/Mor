@@ -1,10 +1,6 @@
-// Starts Twitch's player again in the page (not the tab): fresh playlists, sound and picture lined up anew. The ad
-// blocker asks for it when an ad break answered with an ad-free copy is over and Twitch's own stream is back:
-// Twitch's web player lines its sound up with the picture only when it starts, so the switch back can leave the
-// sound out of step until it starts again.
-//
-// As 7TV's "Restart player" button: the React component that has setSrc for the media player of the video being
-// watched loads the same stream again (setSrc({isNewMediaPlayerInstance: false})).
+// Twitch's player in the page, as its own controls work it: paused and played again at once after an ad break (its
+// sound starts anew with the picture: vaft's PauseResumePlayer), or played (a stream it left paused as it loaded).
+// Found as 7TV and vaft find it: the React component that has setSrc for the media player of the video watched.
 const MorPlayerRestart = (() => {
   const MOST_NODES = 300000; // (Twitch's page is a few thousand components: past this something is wrong)
 
@@ -42,8 +38,7 @@ const MorPlayerRestart = (() => {
     }
   }
 
-  // video: the stream's <video> as the page has it (wrappedJSObject); page: the page's window; clone: (object,
-  // page) -> the object as the page's (cloneInto). -> {ok: true, how} or {ok: false, why}
+  // video: the stream's <video> as the page has it (wrappedJSObject); page: the page's window.
   // The component that loads the video being watched: {loader, only (it was told apart only as the page's one
   // player)} or {why}.
   function loaderOf(video, page) {
@@ -64,20 +59,11 @@ const MorPlayerRestart = (() => {
   const failure = (error) => ({ ok: false,
     why: `${error && error.name ? error.name : "Error"}: ${error && error.message ? error.message : error}` });
 
-  function restart(video, page, clone = (object) => object) {
-    try {
-      const found = loaderOf(video, page);
-      if (!found.loader) return { ok: false, why: found.why };
-      found.loader.setSrc(clone({ isNewMediaPlayerInstance: false }, page)); // (one load, as 7TV)
-      return { ok: true, how: found.only ? "setSrc, the page's only player" : "setSrc" };
-    } catch (error) {
-      return failure(error);
-    }
-  }
-
   // Twitch's player paused and played again at once, in the same session (no new stream asked, so no new ad): its
-  // sound output starts anew with the picture (vaft's ReloadPlayerAfterAd = false).
-  function pausePlay(video, page) {
+  // sound output starts anew with the picture (vaft's ReloadPlayerAfterAd = false). A paused player is left paused
+  // (the viewer's pause: a click, a key, a media key or earbuds' button), unless stoppedItself: it paused when it ran
+  // out of picture (a break waited out on empty pieces: seen live 2026-12-14), and is played.
+  function pausePlay(video, page, stoppedItself = false) {
     try {
       const found = loaderOf(video, page);
       if (!found.loader) return { ok: false, why: found.why };
@@ -87,7 +73,9 @@ const MorPlayerRestart = (() => {
       }
       // (paused by the viewer: left paused, as vaft does; their own play puts the sound in step)
       if ((typeof player.isPaused === "function" && player.isPaused()) || video.paused) {
-        return { ok: true, how: "skipped, paused by the viewer" };
+        if (!stoppedItself) return { ok: true, how: "skipped, paused by the viewer" };
+        player.play();
+        return { ok: true, how: "played (it had stopped itself)" };
       }
       player.pause();
       player.play();
@@ -114,7 +102,7 @@ const MorPlayerRestart = (() => {
     }
   }
 
-  return { restart, pausePlay, play, findAll, reactRoot, videoOf };
+  return { pausePlay, play, findAll, reactRoot, videoOf };
 })();
 
 if (typeof module !== "undefined") module.exports = MorPlayerRestart;

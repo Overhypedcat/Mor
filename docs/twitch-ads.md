@@ -14,7 +14,25 @@ When the ad blocker changes, or a log shows something new, this file is updated 
 - The token says what Twitch makes of the ask: logged in or not, `show_ads`, `server_ads`, `hide_ads`, `turbo`,
   `subscriber`. A logged-out ask as the site player on the web, the Android app, the picture-by-picture player or the
   autoplay player gets `show_ads true, server_ads true`.
-  Seen: Mor's log, 2026-12-12, lofigirl.
+  Seen: Mor's log, 2026-12-12, lofigirl. Again 2026-12-14: the site player and the picture-by-picture player as
+  Android and the autoplay player, asked logged out with the page's `Client-Version`, `Client-Session-Id` and
+  `Client-Integrity` headers, were all granted with `show_ads true, server_ads true`.
+- The page's own token asked as the `embed` player type, without `X-Device-Id` and `Device-ID`, plays the stream
+  normally when logged out. None of 3 fresh loads had a pre-roll (too few to say it avoids them).
+  Seen: Mor 2.3.0 test build, headless Firefox 162, logged out, lofigirl, 2026-12-14.
+- A logged-out web token also states `expires` about 20 minutes after it is given, `adblock false`, and its quality
+  cap: `maximum_resolution` `FULL_HD`, with `QUAD_HD` and `ULTRA_HD` held back for `AUTHZ_GEO` and
+  `AUTHZ_NOT_LOGGED_IN`.
+  Seen: a token asked logged out as the site player on the web, lofigirl, 2026-12-14.
+- The list of qualities (usher's `/api/v2/` address) carries the server's time as
+  `#EXT-X-SESSION-DATA:DATA-ID="SERVER-TIME"`, and also `USER-COUNTRY`, `ORIGIN`, `MANIFEST-CLUSTER` and
+  `VIDEO-SESSION-ID`; each quality is an `#EXT-X-STREAM-INF` with `IVS-NAME`, `STABLE-VARIANT-ID` and
+  `IVS-VARIANT-SOURCE` (no `#EXT-X-MEDIA`).
+  Seen: usher's answer to that token, 2026-12-14.
+- A media playlist without an ad: `TARGETDURATION` 6, 14 segments of 2 s titled `live`, `MEDIA-SEQUENCE` equal to
+  `EXT-X-TWITCH-LIVE-SEQUENCE`, two `#EXT-X-TWITCH-PREFETCH` lines (the next segments), and the markers `timestamp`,
+  `twitch-session`, `twitch-stream-source` ("live") and `twitch-trigger`.
+  Seen: two polls of its 1080p playlist, 2026-12-14.
 - The picture-by-picture and autoplay player types are capped at 360p by the player type in the signed token; extra
   parameters on the usher address don't lift it.
   Seen: Mor's tests, 2026-12-10.
@@ -26,10 +44,14 @@ When the ad blocker changes, or a log shows something new, this file is updated 
   Seen: Mor's log, 2026-12-12, honeypuu and neekodonna (2 of 2 pre-rolls).
 - Logged-out feeds asked well before a mid-roll were free of it when the break began, had the ad 4-8 s into it, and
   in the breaks followed to their end did not come back clean.
-  Seen: Mor's logs, 2026-12-11 (2.1.x, 8 of 9 breaks) and 2026-12-12 (drututt, 53 s).
+  Seen: Mor's logs, 2026-12-11 (2.1.x, 8 of 9 breaks), 2026-12-12 (drututt, 53 s) and 2026-12-13 (2.2.2: ohnepixel
+  14:18, the ad 4 s in; nattynattlol 22:42, 4 to 7 s in; nattynattlol 23:09, 4 to 8 s in).
 - Logged-in feeds asked from the web (the web client id with the viewer's login), every player type, had the ad
   from their first read at nearly every break (any of them read clean 6 times in two days).
-  Seen: Mor's logs, 2026-12-10 and 2026-12-11.
+  Seen: Mor's logs, 2026-12-10 and 2026-12-11. In the two reports of those days read again on 2026-12-14
+  (`20261210-155903 ads`, `20261211-234138 ads`), the tokens of the feeds that had the ad were asked less than a
+  second before they were read, at the break's start, so these breaks don't show how logged-in feeds asked well
+  before a mid-roll fare.
 
 ## How an ad is put into a stream
 
@@ -48,6 +70,9 @@ When the ad blocker changes, or a log shows something new, this file is updated 
   - Ad segments are titled `#EXTINF:2.000,Amazon|<creative id>`; the stream's own segments are titled `live`.
   - Every playlist also carries `CLASS="timestamp"` and `CLASS="twitch-session"` (a session id per usher answer).
   Seen: the same pre-roll playlist, 2026-12-12.
+- Ad segments come from the same servers as the stream's own: every ad segment in the user's saved reports (380,
+  on 3 hosts) is on a `*.j.cloudfront.hls.ttvnw.net` host, the family the live segments come from.
+  Seen: the user's reports, 2026-12-05 to 2026-12-13.
 - Each ad's stitched-ad marker sits right before that ad's first segment, its START-DATE equal to that segment's
   PROGRAM-DATE-TIME; markers whose segment has left the window (an earlier ad, the last "live" stream-source) are
   kept, listed at the top of the playlist. Every ad's marker carries the whole break's FILLED-DURATION, not only the
@@ -62,9 +87,25 @@ When the ad blocker changes, or a log shows something new, this file is updated 
 - Twitch's player opens a second, small picture-by-picture player above the chat about 10 seconds before a mid-roll,
   playing the stream, without sound, while the big player plays the ad.
   Seen: the user's logs, 2026-12-10 and 2026-12-11; its sound, the user's own breaks (2026-12-12).
+- The page asks usher for that player's own feed (as `picture-by-picture`, 640x360) and polls it for about 20 to
+  40 s. Most of these asks have no break after them (24 such players in a day, 4 of them during a break). In those 4
+  breaks its feed was free of the ad through the first 28 s once (nattynattlol 22:42: asked 12 s before the break's
+  markers), had the ad 2 s after the big player once (ohnepixel 14:18), had a pre-roll of its own once (honeypuu
+  21:30) and had the ad from the break's start once (nattynattlol 23:09).
+  Seen: the user's log, 2026-12-13.
+- Twitch also marks client-side ad slots in the playlist, without ad segments: a `CLASS="twitch-maf-ad"` marker over
+  the stream's own segments, for 60 s, every 4 minutes on one channel.
+  Seen: the user's log, 2026-12-13, nattynattlol 01:48 to 02:01 (polls with "ad markers" and 0 ads).
 - Twitch also has a client-side video ad in that place, outside the stream (`OUTSTREAM_MIRROR_PBYP_VIDEO`, in the
   chunk `features.ads.components.online-video-ad.mirror-pbyp`): an empty, closed box on every channel page.
   Seen: Twitch's page code, 2026-12-06.
+- The "Go ad-free with Turbo" box above the chat is Twitch's `SDAUpsellContainer` (chunk
+  `features.upsells.sda-upsell`, classes `turbo-sda-upsell` and `channel-sub-sda-upsell`), mounted inside
+  `pushdown-sda__landscape-upsell` (chunk `features.video-player-core.components.video-ads.stream-display-ad.pushdown.portal`)
+  and in the `LowerThirdContainer`. The picture-by-picture code sets `isShowingTurboAdsUpsell` true when the big
+  player's ad break (pre-roll or mid-roll) starts and false when it ends; meanwhile the right column carries the class
+  `right-column__toggle-visibility--with-turbo-ads-upsell`.
+  Seen: Twitch's page code, 2026-12-14.
 
 ## How Twitch's web player handles an ad
 
@@ -98,8 +139,23 @@ When the ad blocker changes, or a log shows something new, this file is updated 
 - Restarting the player after a break (a new session, `setSrc`) gets a new ad about 1 s later; pausing and playing
   it keeps the session and gets none.
   Seen: the user's logs, 2026-12-10.
+- The player doesn't take a `data:` URI on a playlist's segment line as such: it reads it as a path under the
+  playlist's own address (`<cluster>.playlist.ttvnw.net/v1/playlist/data:video/mp4;base64,...`), which fails. About
+  10 s later it shows "There was a network error. Please try again. (Error #2000)", its video empties, and it stops
+  polling.
+  Seen: Mor 2.3.0 test build with a test ad and no ad-free feed, headless Firefox 162, logged out, lofigirl,
+  2026-12-14.
+- Answering each ad segment's own https address with an empty MP4 (the segment lines left as Twitch wrote them) makes the
+  player hold its last frame through the break without an error (50 s: `currentTime` fixed, `readyState` 2). A few
+  seconds into the hold Twitch's player pauses itself (`video.paused` true); when the playlist has the stream again
+  it plays on by itself, with no reload.
+  Seen: the same test build and test ad, 2026-12-14 (the test changed only the playlist's text, so the player's
+  reaction is its own).
 - The player waits up to 60 s on an usher answer that is held back, without an error.
   Seen: Mor's tests, 2026-12-04.
 - An ad that played on a copy which turned into an ad, after an ad-free stretch, put the ad's picture far from the
   stream's time; the player stalled and then reloaded into a pre-roll.
-  Seen: the user's logs, 2026-12-10 and 2026-12-11.
+  Seen: the user's logs, 2026-12-10 and 2026-12-11; again 2026-12-13, nattynattlol: a copy played from 22:42:31,
+  got the ad at 22:42:35, the picture jumped 2454 s ahead, the player stood still, and at 22:42:58 it began a new
+  session (sequence 0) with a break of its own: 4 ads, 75 s (Twitch's player: "ad 1 of 4 (midroll, the break 75 s,
+  this ad 42 s)").

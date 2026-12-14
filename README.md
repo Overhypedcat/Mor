@@ -5,8 +5,8 @@
 **Mor is a free, open-source Firefox extension for Twitch** with four features:
 
 - **Twitch ad blocker**: keeps pre-roll and mid-roll ads on Twitch live streams out of sight and hearing. An ad-free
-  copy of the stream plays in the ad's place when Twitch has one; otherwise the ad stays hidden under a black cover,
-  muted, with Twitch's own time left on it.
+  feed of the stream plays in the ad's place when Twitch has one; otherwise the stream waits on its last picture,
+  silent, with the ad's time left counting down at the top left of the player.
 - **Music remover**: removes the music a streamer plays from the live stream's sound, so you hear their voice and the
   game without the songs.
 - **Ear condom**: a loudness limiter. Screams, alerts and loud moments are turned down to a limit you set, so
@@ -23,30 +23,25 @@ FrankerFaceZ.
 
 - On from the start, for every channel; switched from Mor's toolbar button. It needs nothing but the extension.
   Switching it starts the stream you're watching again, so the player gets its video one way from the start.
-- When Twitch puts an ad into the stream, its player plays the ad as Twitch sent it, and Mor covers that player black
-  and turns its sound off at once, with the time left in the middle ("Ad ends in 0:32"). The time is Twitch's own:
-  the count its player keeps of the ad it plays, so it stands still when the player does and never jumps. The cover
-  and the muting come off when Twitch's player says the stream is back.
-- Mor keeps other feeds of the stream ready, asked from Twitch the way its Android and small players ask, logged
-  out. During a break it checks them every two seconds. As soon as a feed is read free of the ad in the
-  break, it plays in the ad's place, and Twitch's player is told the ad is over, so the cover comes off and the
-  stream plays on. Twitch often puts the ad into its other feeds a few seconds into a break: then the feed is
-  dropped, Twitch's own ad goes on under the cover, and another clean feed takes over if there is one. Under the
-  time, the cover says where the search stands: "Looking for an ad-free feed", "Ad-free feed found, checking it",
-  "Ad-free feed found, switching to it", "No ad-free feed yet: Twitch's other feeds have the ad too", "Couldn't get an ad-free
-  feed from Twitch", "No ad-free feed in this quality" (sound only, say), or "No ad-free feed: reload the page to
-  look for one".
-- A small label at the top left of the player says "Blocking ads (720p)" while a feed plays in the ad's place, with
-  the quality it plays in, and Mor's hub says the same. That quality can be lower than the one you chose until the
-  break ends. When the break is over, Twitch's player is paused and played again at once, so its sound is in step
-  with its picture after the switch back. A stream you paused yourself stays paused.
-- When no feed is free of the ad, the hub says so and why ("No ad-free feed"). Such a break isn't counted as blocked.
-- Under the cover nothing on the player reacts: no click, scroll or player hotkey reaches it, so the ad can't be
-  clicked through. Typing in the chat and the rest of the page keep working. The cover and the muting are undone by
-  themselves when the ad is over; a sound you had muted yourself stays muted.
+- The page asks Twitch for its stream as Twitch's embed player, which Twitch gives fewer pre-rolls.
+- Mor keeps three other feeds of the stream ready, asked from Twitch the way its Android app and its small players
+  ask, with your Twitch login. They are asked for while the stream plays between breaks: a feed asked for during a
+  break comes with the ad.
+- When Twitch puts an ad into the stream, the first of those feeds read free of the ad plays in its place, and stays
+  for the rest of the break. A small label at the top left of the player says "Blocking ads (720p)", with the quality
+  it plays in, which can be lower than the one you chose until the break ends.
+- When no feed is free of the ad, or the feed gets the ad too, the ad's pieces of video reach Twitch's player empty:
+  the stream waits on its last picture, silent, and the label says "No ad-free feed found, ad ends in 0:32". The time
+  is read from the break's own length in Twitch's playlist and counts down by the clock; it never goes up.
+- When the break is over, Twitch's player is paused and played again at once, so its sound is in step with its
+  picture. A stream you paused yourself stays paused.
+- The player's controls are never covered: pause, volume, quality, theatre mode and fullscreen work during a break as
+  at any other time.
+- Mor's hub says the same as the label, and why when no feed was free of the ad ("No ad-free feed"). A break waited
+  out on the last picture isn't counted as blocked.
 - Twitch's banner and display ads on the page are refused. Above the chat, the small player Twitch opens during a
-  break (the stream moved there while the ad takes the big player) and the video ads Twitch sometimes plays there are
-  hidden, and their sound is off.
+  break, the video ads Twitch sometimes plays there and its "Go ad-free with Turbo" box are hidden, and their sound
+  is off.
 
 ### Music remover: take the songs out of a Twitch stream's sound
 
@@ -56,7 +51,9 @@ FrankerFaceZ.
 - The first seconds of each song are heard until it's recognized. Songs heard before are recognized again at once.
 - The song is kept in step with the stream even when the streamer's PC plays it a little faster or slower than its
   copy. When a copy doesn't match the version playing (a remaster, another mix), Mor notices that the song isn't
-  coming out and tries the next copy by itself.
+  coming out and tries the next copy by itself, at once when the copy has plainly lost the song.
+- Sound effects Shazam names (applause, crowd noise) aren't songs: Mor leaves them in the sound and doesn't say it's
+  removing them.
 - Switching channels doesn't use up Shazam's allowance: the first look on a new channel waits until the last ask is
   20 seconds old.
 - Twitch's player controls show what the filter is doing, next to Twitch's own buttons, in a few words as it happens:
@@ -96,9 +93,9 @@ FrankerFaceZ.
 Mor's toolbar button opens its hub:
 
 - **Ad blocker**: on or off for all channels, and what it's doing in the stream you're watching: "Waiting for
-  stream", "No ads so far", "Ad covered" (while Twitch's player plays an ad under Mor's cover), "Blocking ads (720p)"
-  (while a copy plays in its place), "Last ad break covered", how many ad breaks it has blocked with a copy since Mor
-  was installed (all channels together), or what went wrong and why.
+  stream", "No ads so far", "Looking for an ad-free feed", "Blocking ads (720p)" (while a feed plays in the ad's
+  place), "No ad-free feed found" (while the stream waits on its last picture), "Last ad break waited out", how many
+  ad breaks it has blocked since Mor was installed (all channels together), or what went wrong and why.
 - **Music filter**: on or off for the channel you're watching, what the filter is doing (with the name of the song
   it's removing), and the retry button.
 - **Ear condom**: on or off for all channels; while it's on, the stream's loudness over the last seconds and the
@@ -113,13 +110,14 @@ Mor's toolbar button opens its hub:
 
 ### Alongside other extensions
 
-- Mor's ad blocker works on the playlists the player downloads and listens to Twitch's player; it changes nothing in
-  the page but the cover. So extensions that change the page, such as 7TV, BetterTTV and FrankerFaceZ, work as before.
-- The music filter rests while an ad is covered and carries on with the stream after it, also through a copy.
-- A stream unlocked to 1440p plays the copy's quality while a copy plays in the ad's place, then 1440p again.
-- Another Twitch ad blocker is best switched off: Mor leaves the ad to Twitch's player under its cover, so the other
-  one sees the ad and may swap or reload the player under the cover. When one does, the music filter carries on with
-  the song it was removing.
+- Mor's ad blocker works on the playlists and video pieces the player downloads; in the page it adds only its label
+  and hides what Twitch shows above the chat during a break. So extensions that change the page, such as 7TV,
+  BetterTTV and FrankerFaceZ, work as before.
+- The music filter rests while the stream waits on its last picture and carries on with the stream after it, also
+  through a feed played in the ad's place.
+- A stream unlocked to 1440p plays the feed's quality while a feed plays in the ad's place, then 1440p again.
+- Another Twitch ad blocker is best switched off: both work on the same playlists, and the other one may swap or
+  reload the player in the middle of Mor's break.
 
 ## How it works
 
@@ -130,28 +128,26 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
 
 ### The ad blocker
 
-1. The page asks Twitch for its stream as Twitch's popout player rather than its main player (a page script changes
-   that one word in the page's own access token request), which Twitch gives fewer ads. Twitch's player downloads a list of the stream's qualities, then one quality's playlist every two seconds, which
-   names the next pieces of video. Twitch puts its ads into that playlist as pieces of video, marked as ads. The
-   extension reads each of these answers before the player gets it (Firefox's `webRequest.filterResponseData`).
+1. The page asks Twitch for its stream as Twitch's embed player rather than its main player, without the page's
+   device id (a page script changes that one request), which Twitch gives fewer pre-rolls. Twitch's player downloads
+   a list of the stream's qualities, then one quality's playlist every two seconds, which names the next pieces of
+   video. Twitch puts its ads into that playlist as pieces of video, marked as ads. The extension reads each of these
+   answers before the player gets it (Firefox's `webRequest.filterResponseData`).
 2. A playlist without ads goes to the player as Twitch sent it.
-3. A few seconds after a stream starts playing, the extension asks Twitch for three copies of the same stream as
-   Twitch's Android app, its picture-by-picture player and its autoplay player do, logged out and each as a device
-   of its own (a copy asked for during a break comes with a break of its own, and logged-out Android copies are the
-   ones Twitch most often leaves without an ad). It reads them every 20 seconds, so they are ready before a break.
-4. A break starts when the newest piece of the player's playlist is an ad. The ad's pieces go to the player with
-   Twitch's ad markers, so Twitch's player knows it is playing an ad. A page script listens to Twitch's player (the
-   events its own ad countdown is built on): when the player starts an ad, it marks the player's video with the ad's
-   time left, and the page covers that video and turns its sound off; when the player says the stream is back, the
-   mark goes and so does the cover.
-5. During the break the copies are read every two seconds. A copy whose playlist is read without the ad during the
-   break plays in the ad's place: the player gets its pieces, numbered on from the ones it already has, so it plays on
-   without a restart, and the first of them carries Twitch's own "stream is back" marker, which ends the player's ad
-   (and the cover). A copy that turns into an ad is dropped at once: Twitch's own ad goes on, announced to its player
-   again, so the cover comes back.
-6. Two playlists in a row without ad pieces end the break: the player gets Twitch's own playlist again, shifted to
-   the numbers it has reached. When a copy played, the page pauses Twitch's player and plays it again at once (unless
-   you paused it), so its sound is in step with its picture without a new session.
+3. Once the stream has played a few seconds outside a break, the extension asks Twitch for three other feeds of the
+   same stream as Twitch's Android app, its Android picture-by-picture player and its autoplay player do, with the
+   login the page itself sends to Twitch and a device id of Mor's own, and asks again every 10 minutes. It never asks
+   during a break: a feed asked for then comes with an ad of its own.
+4. A break starts when a playlist has an ad in it. The extension reads those feeds' playlists in the player's
+   quality, and the first one free of the ad goes to the player in its place, for the rest of the break.
+5. With no feed free of the ad, the player gets its own playlist (or the feed's, if that one got the ad too) without
+   Twitch's ad markers and without its prefetch line, and each ad piece the player asks for is answered with an empty
+   clip in place of the ad (as the vaft userscript does). The player holds its last picture, silent. The time left
+   is the break's length from its markers, less how far into it the newest piece is, counted down by the clock and
+   only ever corrected down.
+6. The first playlist without an ad ends the break: the player gets Twitch's own playlist again, and the page pauses
+   Twitch's player and plays it again at once (unless you paused it), so its sound is in step with its picture
+   without a new session.
 
 ### The music filter
 
@@ -161,7 +157,8 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    (one allowance for all tabs and channels). The first clip after a channel is opened, a song ends or the retry
    button is pressed is 5 seconds long, so a song is named soon after it starts; each clip after an answer without a
    song is 10 seconds long, so a song under talking or played quietly has more of a chance. Songs heard before are recognized on your PC from stored
-   fingerprints, without asking Shazam. While the video stalls or an ad is covered, nothing is heard or sent.
+   fingerprints, without asking Shazam. Sound effects Shazam names are passed over. While the video stalls, nothing is
+   heard or sent.
 3. The helper finds the song's clean copy on YouTube Music (or YouTube), downloads it, and works out exactly where
    in the song the stream is.
 4. The tab receives the copy and its place and subtracts the song from the sound, matching the streamer's volume and
@@ -171,7 +168,8 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
    after the subtraction is turned down, frequency by frequency, as far as it's measured to leak there, so a voice
    over the song stays whole. Each ear is subtracted on its own; an ear that takes nothing out while the other does
    starts its learning over. When the stream moves in the song or the song ends, the helper notices and follows;
-   when hardly anything comes out for 15 seconds, it tries another copy of the song.
+   when hardly anything comes out for 15 seconds, or the tab hears none of the song for 3 seconds, it tries another
+   copy of the song.
 
 ### The Ear condom
 
@@ -194,8 +192,8 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
 3. The tunnel stops a minute after you leave the stream (so the next channel's stream finds it up), or when you
    close Firefox. A channel the VPN offers nothing more on is played directly without asking again for a few
    minutes; previews (the front page, the players that play on hover) are never asked for.
-4. During an ad break, the ad-free copies of an unlocked stream are fetched through the tunnel too, so they come in
-   the same qualities and the same video codec as the stream.
+4. The ad blocker's other feeds of an unlocked stream are fetched through the tunnel too, so they come in the same
+   qualities and the same video codec as the stream.
 
 ### Logs and reports
 
@@ -214,7 +212,7 @@ and ends when Firefox closes. Only the extension with Mor's id can start it.
   and `background/adblock.js` is the ad blocker built on it; `audio/filter-worklet.js` removes the song in the tab;
   `content/` runs in the Twitch page (the sound's path, the texts on the player, `mini-player.js` and `.css`, which hide Twitch's small player and video ads above the chat,
   `token-type.js` (in the page's own world, with `token-type-relay.js`), which asks the
-  page's stream as the popout player, and `media-watch.js`, which notes what the player does with the stream for the
+  page's stream as the embed player, and `media-watch.js`, which notes what the player does with the stream for the
   log); `background/main.js` connects the
   tabs, the hub and the helper, puts the ad blocker in the way of each tab's playlists and does the 1440p unlock;
   `audio/guard-worklet.js` is the Ear condom's limiter; `hub/` is the toolbar popup (`guard-graph.js` draws the Ear
@@ -234,11 +232,12 @@ Everything Mor keeps stays on your PC. There's no Mor account, no Mor server, no
 
 - **What goes out to the internet**: short clips of the stream's sound (5 or 10 seconds) to Shazam to name the song;
   searches and song downloads from YouTube Music and YouTube; and requests to Twitch, among them the ad blocker's
-  asks for the stream's ad-free copies, made logged out with a random device id of their own.
-  Nothing else.
+  asks for other feeds of the stream, made with your Twitch login as the page sends it and a random device id of
+  their own. Nothing else.
 - **Your Twitch login**: Mor never stores it. When a stream starts, the extension reads Firefox's own Twitch login
   cookie (`auth-token`) and hands it to the helper for that one request, which sends it only to Twitch (through the
-  VPN), exactly as Twitch's site does. It's never written to disk or logged.
+  VPN), exactly as Twitch's site does. The ad blocker sends the login the page itself sends to Twitch along with its
+  asks for the stream's other feeds, only to Twitch. It's never written to disk or logged.
 - **Your VPN profiles**: the `.conf` files you add are kept in `%APPDATA%\Mor\vpn` on your PC, readable only by your
   Windows account, and used only to start the tunnel. They're never uploaded anywhere. Remove them from the hub, or
   delete the folder.
@@ -314,8 +313,6 @@ helper\.venv\Scripts\python extension\tests\fixtures\make_filter_fixture.py   # 
   ads can get through until Mor is updated; Mor's hub says so ("Needs an update") when it sees a playlist it can't
   read. A stream in another tab that was already playing when the ad blocker was switched on, or when Mor was
   installed or updated, gets its ads as Twitch sends them until its page is loaded again.
-- **Firefox's Picture-in-Picture window isn't covered.** The cover lies over the player in the page; a stream popped
-  out into Firefox's Picture-in-Picture window shows the ad's picture there, with its sound off.
 - **Logs and reports need the helper.** The helper writes them; with the add-on store's extension alone, without the
   helper, the ad blocker works but keeps no log, and the report button says the helper is missing.
 - **Some songs won't be removed.** Niche songs that Shazam doesn't know, or that aren't on YouTube Music or YouTube in

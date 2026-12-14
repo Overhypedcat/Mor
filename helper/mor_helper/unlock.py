@@ -21,10 +21,11 @@ def is_quality(name):
     return name not in NOT_QUALITIES and not name.endswith("_portrait")
 
 
-def fetch(channel, proxy, token, session_factory=Streamlink, popout=False):
+def fetch(channel, proxy, token, session_factory=Streamlink, as_page=False):
     """(multivariant playlist text, qualities, error) for a live channel through the proxy; text None on failure.
-    popout: the token asked as Twitch's popout player's (the page's own is, while Mor's ad blocker is on: Twitch
-    gives it fewer ads; streamlink's own default is the embedded player's)."""
+    as_page: the token asked as the page's own is while Mor's ad blocker is on (content/token-type.js): Twitch's
+    embed player on the web platform, no device id (streamlink sends none), which Twitch gives fewer pre-rolls; the
+    stream the player plays is this token's (streamlink's own default is embed on platform "site")."""
     session = session_factory({"http-proxy": proxy})
     seen = {}
 
@@ -35,8 +36,8 @@ def fetch(channel, proxy, token, session_factory=Streamlink, popout=False):
     session.http.hooks["response"].append(keep_master)
     settings = {"api-header": [("Authorization", f"OAuth {token}")],
                 "supported-codecs": vpn.CODECS.split(","), "low-latency": True}
-    if popout:
-        settings["access-token-param"] = [("playerType", "popout")]
+    if as_page:
+        settings["access-token-param"] = [("playerType", "embed"), ("platform", "web")]
     options = Options(settings)
     try:
         streams = session.streams(f"https://twitch.tv/{channel}", options=options)
@@ -48,7 +49,7 @@ def fetch(channel, proxy, token, session_factory=Streamlink, popout=False):
     return seen["master"], qualities, None
 
 
-def probe(channel, token, tunnel, servers=None, fetcher=fetch, in_use=False, popout=False):
+def probe(channel, token, tunnel, servers=None, fetcher=fetch, in_use=False, as_page=False):
     """Ask through each server until one answers: {master, qualities, error, port, server}. The tunnel stays up on
     the server that answered (the tab's video goes through it); when none did it's stopped. in_use: another tab's
     video goes through the tunnel now: only its server is asked, and it stays up whatever the answer."""
@@ -66,7 +67,7 @@ def probe(channel, token, tunnel, servers=None, fetcher=fetch, in_use=False, pop
         if not (tunnel.running() and tunnel.conf == conf) and not tunnel.start(conf):
             error = error or f"Couldn't connect to {conf.stem}"
             continue
-        master, qualities, problem = fetcher(channel, tunnel.proxy, token, popout=popout)
+        master, qualities, problem = fetcher(channel, tunnel.proxy, token, as_page=as_page)
         if master:
             return {"master": master, "qualities": qualities, "error": None, "port": tunnel.port,
                     "server": conf.stem}

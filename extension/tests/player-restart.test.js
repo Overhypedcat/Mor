@@ -1,5 +1,6 @@
-// content/player-restart.js against a fake Twitch page: the player of the video being watched is started again
-// through its component's setSrc, the small player in a corner is left alone, and what can't be done is said.
+// content/player-restart.js against a fake Twitch page: the player of the video being watched is paused and played
+// (or played) through its component's media player, the small player in a corner is left alone, and what can't be
+// done is said.
 const test = require("node:test");
 const assert = require("node:assert");
 const MorPlayerRestart = require("../content/player-restart.js");
@@ -25,54 +26,32 @@ function page(players, { rootKey = "__reactContainer$abc" } = {}) {
   return { calls, window: { document: { querySelector: (s) => (s === "#root" ? root : null) } } };
 }
 
-test("the player of the video being watched loads its stream again, and only that one", () => {
+test("the player of the video being watched is the one paused and played, whatever its media player's shape", () => {
   const watched = { id: "main" };
   const p = page([["corner", { id: "mini" }], ["main", watched, "playerInstance"]]);
-  same(MorPlayerRestart.restart(watched, p.window), { ok: true, how: "setSrc" });
-  same(p.calls, [["main", { isNewMediaPlayerInstance: false }]]);
+  same(MorPlayerRestart.pausePlay(watched, p.window), { ok: true, how: "pause/play" });
+  same(p.calls, [["main", "pause"], ["main", "play"]]);
 });
 
-test("the page's only player is started again even when its video can't be told", () => {
+test("the page's only player is paused and played even when its video can't be told", () => {
   const p = page([["only", { id: "other" }]]);
-  same(MorPlayerRestart.restart({ id: "x" }, p.window), { ok: true, how: "setSrc, the page's only player" });
-  assert.strictEqual(p.calls.length, 1);
+  same(MorPlayerRestart.pausePlay({ id: "x" }, p.window), { ok: true, how: "pause/play, the page's only player" });
+  assert.strictEqual(p.calls.length, 2);
 });
 
-test("what can't be done is said, and nothing is started: no video, no tree, no player, players not told apart", () => {
-  assert.match(MorPlayerRestart.restart(null, page([]).window).why, /no stream is playing/);
+test("what can't be done is said, and nothing is done: no video, no tree, no player, players not told apart", () => {
+  assert.match(MorPlayerRestart.pausePlay(null, page([]).window).why, /no stream is playing/);
   const bare = { document: { querySelector: () => ({}) } };
-  assert.match(MorPlayerRestart.restart({}, bare).why, /isn't built the way Mor knows/);
-  assert.match(MorPlayerRestart.restart({}, page([]).window).why, /no way to start again/);
+  assert.match(MorPlayerRestart.pausePlay({}, bare).why, /isn't built the way Mor knows/);
+  assert.match(MorPlayerRestart.pausePlay({}, page([]).window).why, /no way to start again/);
   const two = page([["a", { id: "a" }], ["b", { id: "b" }]]);
-  assert.match(MorPlayerRestart.restart({ id: "c" }, two.window).why, /wasn't told apart/);
+  assert.match(MorPlayerRestart.pausePlay({ id: "c" }, two.window).why, /wasn't told apart/);
   assert.strictEqual(two.calls.length, 0);
-});
-
-test("a player that throws is said with its error, not thrown on", () => {
-  const watched = {};
-  const p = page([["main", watched]]);
-  const root = p.window.document.querySelector("#root");
-  root.__reactContainer$abc.child.sibling.stateNode.setSrc = () => { throw new TypeError("gone"); };
-  same(MorPlayerRestart.restart(watched, p.window), { ok: false, why: "TypeError: gone" });
-});
-
-test("the options are handed to the page as its own (cloneInto)", () => {
-  const watched = {};
-  const p = page([["main", watched]]);
-  MorPlayerRestart.restart(watched, p.window, (object, into) => ({ ...object, cloned: into === p.window }));
-  same(p.calls, [["main", { isNewMediaPlayerInstance: false, cloned: true }]]);
 });
 
 function same(actual, expected) {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(actual)), expected);
 }
-
-test("of two components loading the same player, one is asked: one load, as 7TV does", () => {
-  const watched = {};
-  const p = page([["outer", watched], ["inner", watched]]);
-  MorPlayerRestart.restart(watched, p.window);
-  assert.strictEqual(p.calls.length, 1);
-});
 
 test("a media player that can't say where it plays is passed over, not thrown on", () => {
   const watched = {};
@@ -89,7 +68,7 @@ test("a page with React's older root is read too", () => {
   const root = p.window.document.querySelector("#root");
   root._reactRootContainer = { _internalRoot: { current: root.__reactContainer$abc } };
   delete root.__reactContainer$abc;
-  same(MorPlayerRestart.restart(watched, p.window), { ok: true, how: "setSrc" });
+  same(MorPlayerRestart.pausePlay(watched, p.window), { ok: true, how: "pause/play" });
 });
 
 test("pause/play: the player of the video being watched is paused and played at once, not loaded again", () => {
@@ -110,16 +89,23 @@ test("pause/play says what it can't do: no stream, a player without pause and pl
   same(MorPlayerRestart.pausePlay(watched, p.window), { ok: false, why: "TypeError: gone" });
 });
 
-test("pause/play leaves a stream the viewer paused alone (their own play puts the sound in step)", () => {
+test("pause/play leaves a paused stream alone unless it stopped itself (their own play puts the sound in step)", () => {
   const watched = { id: "main", paused: true };
   const p = page([["main", watched]]);
   same(MorPlayerRestart.pausePlay(watched, p.window), { ok: true, how: "skipped, paused by the viewer" });
+  same(MorPlayerRestart.pausePlay(watched, p.window, false), { ok: true, how: "skipped, paused by the viewer" });
   same(p.calls, []);
+});
+
+test("pause/play plays a player that stopped itself (a break waited out on empty pieces)", () => {
+  const watched = { id: "main", paused: true };
+  const p = page([["main", watched]]);
+  same(MorPlayerRestart.pausePlay(watched, p.window, true), { ok: true, how: "played (it had stopped itself)" });
+  same(p.calls, [["main", "play"]]);
   const player = p.window.document.querySelector("#root")["__reactContainer$abc"].child.sibling.stateNode.props.mediaPlayerInstance;
   watched.paused = false;
-  player.isPaused = () => true;
-  same(MorPlayerRestart.pausePlay(watched, p.window).how, "skipped, paused by the viewer");
-  same(p.calls, []);
+  player.isPaused = () => true; // (Twitch's player says so, its video not yet)
+  same(MorPlayerRestart.pausePlay(watched, p.window, true).how, "played (it had stopped itself)");
 });
 
 test("play: Twitch's player of the video being watched is told to play, as its own button does", () => {

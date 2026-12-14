@@ -129,6 +129,17 @@ def recognize(sound, rate=RATE):
     return song_of(answer)
 
 
+# Shazam's names for sound effects (applause, crowds, alerts): not songs, nothing to take out of the stream (a crowd's
+# applause named as "Sound FX - School Auditorium Crowd Applause and Cheering" lined up and took out nothing for 36 s:
+# the user's report, 2026-12-14)
+_EFFECT = re.compile(r"^\s*(sound\s*fx|sfx|sound\s*effects?|sound\s*effect\s*library)\b", re.IGNORECASE)
+
+
+def is_sound_effect(song):
+    """Whether Shazam's answer is a sound effect, not a song."""
+    return bool(song) and any(_EFFECT.match(part or "") for part in (song.artist, song.title))
+
+
 def search_url(song, source="YouTube Music"):
     words = f"{song.artist} {song.title}".strip()
     if source == "YouTube":

@@ -22,8 +22,9 @@ class FakeTracker:
     def retry_soon(self):
         self.retried += 1
 
-    def removal(self, removed_db, clear=None):
+    def removal(self, removed_db, clear=None, heard=None):
         self.removals = getattr(self, "removals", []) + [removed_db]
+        self.heard_gains = getattr(self, "heard_gains", []) + [heard]
         self.clears = getattr(self, "clears", []) + [clear]
 
 
@@ -63,6 +64,17 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(list(budget.turns), ["another tab"])
         self.assertTrue(session.tracker.stopped)
 
+    def test_a_sound_effect_shazam_names_is_no_song(self):
+        effect = Song("9", "School Auditorium Crowd Applause and Cheering", "Sound FX")
+        session = FilterSession("t", self.sent.append, relay.Budget(lambda: 0.0), library=object(),
+                                tracker_factory=FakeTracker)
+        session.tracker.recognize = lambda sound: effect
+        session._log_answers()
+        with mock.patch("mor_helper.session.unnamed.keep") as keep, self.assertLogs("mor.filter", "INFO") as logged:
+            self.assertIsNone(session.tracker.recognize(np.zeros(relay.RATE, np.float32)))
+        keep.assert_not_called()  # (it was named: not an unnamed clip)
+        self.assertIn("a sound effect, not a song", logged.records[-1].getMessage())
+
     def test_the_shared_budget_is_the_trackers(self):
         budget = relay.Budget(lambda: 0.0)
         session = FilterSession("t", self.sent.append, budget, library=object(), tracker_factory=FakeTracker)
@@ -77,6 +89,10 @@ class SessionTests(unittest.TestCase):
             self.session.removal({"type": "removal", "removed": float("nan")})
         self.assertEqual(len(self.session.tracker.removals), 10)
         self.assertEqual(self.session.tracker.clears, [20] * 10)
+        self.assertEqual(self.session.tracker.heard_gains, [None] * 10)  # (the cancellers' gains not told)
+        self.session.removal({"type": "removal", "removed": 0.0, "volumes": [0.0, 0.02]})
+        self.session.removal({"type": "removal", "removed": 0.0, "volumes": [0.0, "x"]})
+        self.assertEqual(self.session.tracker.heard_gains[-2:], [[0.0, 0.02], None])
         self.assertEqual([r.getMessage() for r in logged.records],
                          ["tab1 removing: 12 13 14 15 16 17 18 19 20 21 dB the last 10 s (left ? ? ? ? ? ? ? ? ? ?, "
                           "right ? ? ? ? ? ? ? ? ? ?; song heard at ?/?), the song 199 ppm fast against its copy, "

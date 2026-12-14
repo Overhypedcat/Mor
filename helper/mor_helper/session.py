@@ -100,6 +100,10 @@ class FilterSession:
             except Exception as error:
                 log.info("%s Shazam: no answer on %.1f s (%s)", self.sid, seconds, songs.reason(error))
                 raise
+            if song and songs.is_sound_effect(song):
+                log.info("%s Shazam: %s, on %.1f s: a sound effect, not a song, so nothing to take out", self.sid, song,
+                         seconds)
+                return None
             if song:
                 log.info("%s Shazam: %s, on %.1f s", self.sid, song, seconds)
                 return song
@@ -153,7 +157,8 @@ class FilterSession:
             "ask_in_s": ahead(getattr(t, "ask_at", None)), "shazam_free_in_s": ahead(getattr(t, "shazam_after", None)),
             "routine": getattr(t, "routine", None), "stopped": self.stopped.is_set(),
             "rate_ppm": round(getattr(t, "rate", 0.0) * 1e6, 1),
-            "removed_db": [round(db, 1) for _, db in (getattr(t, "removed", None) or [])][-POOR_LIST:],
+            "removed_db": [round(entry[1], 1) for entry in (getattr(t, "removed", None) or [])][-POOR_LIST:],
+            "in_step": [entry[2] for entry in (getattr(t, "removed", None) or [])][-POOR_LIST:],
             "poor_copies": sorted(f"{k} {v}" for k, v in (getattr(t, "poor", None) or ())),
         }
 
@@ -177,15 +182,16 @@ class FilterSession:
             return
         clear = message.get("clear")
         clear = int(clear) if isinstance(clear, (int, float)) and math.isfinite(clear) else None
+        volumes = message.get("volumes")
+        volumes = volumes if isinstance(volumes, list) and len(volumes) == 2 else [None, None]
+        heard = [v if isinstance(v, (int, float)) and math.isfinite(v) else None for v in volumes]
         feed = getattr(self.tracker, "removal", None)
         if feed:
-            feed(removed, clear)
+            feed(removed, clear, None if None in heard else heard)
         self.removals.append(removed)
         ears = message.get("ears")
         ears = ears if isinstance(ears, list) and len(ears) == 2 else [None, None]
         self.ear_removals.append([db if isinstance(db, (int, float)) and math.isfinite(db) else None for db in ears])
-        volumes = message.get("volumes")
-        volumes = volumes if isinstance(volumes, list) and len(volumes) == 2 else [None, None]
         hear = lambda v: f"{v:.3f}" if isinstance(v, (int, float)) and math.isfinite(v) else "?"
         for ch in message.get("fresh") or []:
             if ch in (0, 1):

@@ -1,8 +1,6 @@
-// The ad blocker's banner: a few words at the top left of the player ("Blocking ads (720p)") while a copy of the
-// stream plays in an ad's place; and its cover: black over the whole player, with the time left in the middle, while
-// Twitch's player plays an ad. Both lie over the player without taking clicks; while the cover is on, the
-// page script keeps every click, scroll and player hotkey on the player from reaching the page (user, 2026-12-09:
-// "its a cover", nothing under it works: not the ad's link, not Twitch's controls). Its size follows the player's.
+// The ad blocker's label: a few words at the top left of the player while an ad break is on ("Blocking ads (720p)",
+// or "No ad-free feed found, ad ends in 0:42" while the stream waits on its last picture). It lies over the player
+// without taking clicks or covering its controls; its size follows the player's.
 "use strict";
 
 const AdBanner = (() => {
@@ -11,42 +9,15 @@ const AdBanner = (() => {
       all: initial; position: absolute; inset: 0; z-index: 10; pointer-events: none;
       container-type: size; overflow: hidden;
     }
-    :host([hidden]) { display: none; }
-    .cover {
-      position: absolute; inset: 0; background: #000; display: none;
-      align-items: center; justify-content: center;
-    }
-    .cover.on { display: flex; }
-    .words { display: flex; flex-direction: column; align-items: center; gap: 0.6em; padding: 0 1.5em; }
-    .time {
-      color: #fff; text-align: center;
-      font: 500 clamp(13px, min(2.6cqw, 4.6cqh), 72px)/1.3 Inter, "Roobert", "Helvetica Neue", Helvetica, Arial, sans-serif;
-      font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; user-select: none;
-    }
-    .why {
-      color: rgba(255, 255, 255, 0.72); text-align: center; max-width: 46em;
-      font: 400 clamp(11px, min(1.3cqw, 2.3cqh), 36px)/1.45 Inter, "Roobert", "Helvetica Neue", Helvetica, Arial, sans-serif;
-      -webkit-font-smoothing: antialiased; user-select: none; text-wrap: balance; min-height: 1.45em;
-    }
-    .why:empty { visibility: hidden; } /* (its room kept: the count doesn't move when it comes and goes) */
     .label {
       position: absolute; top: calc(var(--below, 0px) + clamp(6px, 1.2cqw, 14px)); left: clamp(6px, 1.2cqw, 14px);
       max-width: calc(100% - 2 * clamp(6px, 1.2cqw, 14px)); box-sizing: border-box;
       padding: 0.3em 0.75em; border-radius: 0.75em; background: rgba(0, 0, 0, 0.86); color: #fff;
       font: 500 clamp(12px, 1.15cqw, 16px)/1.35 Inter, "Roobert", "Helvetica Neue", Helvetica, Arial, sans-serif;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
       -webkit-font-smoothing: antialiased; user-select: none;
     }
   `;
-
-  // What is kept from the page on the covered player while the cover is on: every click and scroll on it (the ad's
-  // link, Twitch's click layer, its control bar and menus alike) ...
-  const COVER_STOPS = ["click", "dblclick", "auxclick", "mousedown", "mouseup", "pointerdown", "pointerup",
-    "touchstart", "touchend", "contextmenu", "wheel"];
-  // ...and the keys that work the player (Twitch's hotkeys: space, k, m, f, arrows...): those pressed on the player
-  // or on the page itself (nothing focused), never typed into a field (the chat), nor in a menu or dialog of the
-  // page (Escape, arrows there go on working).
-  const COVER_KEYS = ["keydown", "keypress", "keyup"];
 
   // Whether a key pressed on this element is typing (a field, the chat), not a player hotkey.
   function typing(target) {
@@ -54,39 +25,14 @@ const AdBanner = (() => {
       || (typeof target.closest === "function" && target.closest("input, textarea, select"))));
   }
 
-  // Whether a key pressed on target (the event's first target, inside shadow roots too) works the covered player:
-  // pressed on the player, or on the page with nothing focused, and not typed into a field.
-  function hotkey(target, player, page) {
-    if (!target || typing(target)) return false;
-    return target === page.body || target === page.documentElement || !!(player && player.contains(target));
-  }
-
-  // What the banner says now: the words the background sent, until their end (no playlist with an ad since).
-  function textAt(ads, now) {
-    return ads && ads.banner && now < ads.until ? ads.banner : null;
-  }
-
-  // Why the player is black, under the time: Twitch put an ad into the stream, its player plays it, and Mor covers it.
-  // The cover's words: "Ad ends in 0:32" (left: ms) while the ad plays; with the player standing still, which way
-  // (state: "paused" by the viewer, "stalled": Twitch's player loading or stuck on the ad), as the count stands with
-  // it; "Ad ending" when the count has run out before Twitch's player said the ad is over; and, with the break's
-  // length not given, that it plays.
-  function coverText(left, state = "playing") {
-    if (left == null) return state === "paused" ? "Ad paused" : "Ad playing, waiting for it to end";
-    const seconds = Math.ceil(left / 1000);
-    if (seconds <= 0) return "Ad ending";
-    const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-    if (state === "paused") return `Ad paused, ${clock} left`;
-    if (state === "stalled") return `Ad loading, ${clock} left`;
-    return `Ad ends in ${clock}`;
-  }
-
-  // The seconds of the ad break left as Twitch's player counts them on its own ad label
-  // ([data-a-target="video-ad-countdown"]: "Ad (0:25)", "Ad 1 of 3 : (0:25)", "0:25"), or null when it shows none.
-  // (Twitch counts the whole break's length down by the time its video has played.)
-  function twitchLeft(text) {
-    const found = /(\d+):(\d{2})(?!.*\d+:\d{2})/.exec(String(text || ""));
-    return found ? Number(found[1]) * 60 + Number(found[2]) : null;
+  // The label's words: the background's (text), and with the ad's end known (endsAt, ms), the time it has left, by the
+  // clock: "No ad-free feed found, ad ends in 0:42"; "..., ad ending" once the count has run out before the break.
+  function labelText(text, endsAt, now) {
+    if (!text) return null;
+    if (typeof endsAt !== "number" || !Number.isFinite(endsAt)) return text;
+    const seconds = Math.ceil((endsAt - now) / 1000);
+    if (seconds <= 0) return `${text}, ad ending`;
+    return `${text}, ad ends in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   }
 
   class Banner {
@@ -94,7 +40,7 @@ const AdBanner = (() => {
       this.host = document.createElement("div");
       this.host.setAttribute("data-mor", "ad-banner");
       // (set on the element itself too: the page's own rules for the player's children come before a shadow
-      // root's, and the banner must never take a click or a place in the player's layout)
+      // root's, and the label must never take a click or a place in the player's layout)
       for (const [name, value] of [["position", "absolute"], ["inset", "0"], ["pointer-events", "none"],
         ["margin", "0"], ["padding", "0"], ["border", "0"], ["background", "none"], ["z-index", "10"],
         ["display", "block"], ["overflow", "hidden"], ["container-type", "size"]]) {
@@ -106,53 +52,19 @@ const AdBanner = (() => {
       this.label = document.createElement("div");
       this.label.className = "label";
       this.label.setAttribute("role", "status");
-      this.coverBox = document.createElement("div");
-      this.coverBox.className = "cover";
-      this.time = document.createElement("div");
-      this.time.className = "time";
-      this.time.setAttribute("role", "timer");
-      this.why = document.createElement("div");
-      this.why.className = "why";
-      const words = document.createElement("div");
-      words.className = "words";
-      words.append(this.time, this.why);
-      this.coverBox.append(words);
-      root.append(style, this.coverBox, this.label);
+      root.append(style, this.label);
       this.drawn = null;
-      this.timeDrawn = null;
+      this.below = null; // (set on the first show)
     }
 
-    // Covers the player black with the time left in the middle (time: its words) and why under it, or takes the
-    // cover off (null). The label stays hidden meanwhile.
-    cover(container, time, why = "") {
-      if (!container || time == null) {
-        if (this.coverBox.classList.contains("on")) this.coverBox.classList.remove("on");
-        this.label.hidden = false;
-        if (this.timeDrawn !== null) this.timeDrawn = null;
-        if (!this.drawn) this.remove();
-        return;
-      }
-      if (this.host.parentElement !== container) container.append(this.host);
-      this.coverBox.classList.add("on");
-      this.label.hidden = true;
-      if (time !== this.timeDrawn) {
-        this.timeDrawn = time;
-        this.time.textContent = time;
-      }
-      if (this.why.textContent !== why) this.why.textContent = why;
-    }
-
-    // Shows text over the player (container: the element the video fills), or takes the banner away (null).
-    // below: how far down from the player's top Twitch's own header reaches now (px), which the banner stays under.
+    // Shows text over the player (container: the element the video fills), or takes the label away (null).
+    // below: how far down from the player's top Twitch's own header reaches now (px), which the label stays under.
     show(container, text, below = 0) {
       if (!container || !text) {
-        this.drawn = null;
-        this.label.textContent = "";
-        if (this.timeDrawn === null) this.remove();
+        this.remove();
         return;
       }
       if (this.host.parentElement !== container) container.append(this.host);
-      this.label.hidden = this.timeDrawn !== null;
       if (below !== this.below) {
         this.below = below;
         this.label.style.setProperty("--below", `${below}px`);
@@ -166,12 +78,10 @@ const AdBanner = (() => {
     remove() {
       if (this.host.parentElement) this.host.remove();
       this.drawn = null;
-      this.timeDrawn = null;
-      this.coverBox.classList.remove("on");
     }
   }
 
-  return { Banner, textAt, coverText, twitchLeft, typing, hotkey, COVER_STOPS, COVER_KEYS };
+  return { Banner, labelText, typing };
 })();
 
 if (typeof module !== "undefined") module.exports = AdBanner;

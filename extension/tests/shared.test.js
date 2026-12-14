@@ -212,9 +212,9 @@ test("where a report was saved is said from Mor's own folder on", () => {
   assert.strictEqual(Mor.reportPlace("/tmp/elsewhere/r"), "/tmp/elsewhere/r");
 });
 
-test("an ad that played is said first, with the breaks blocked under it", () => {
-  assert.deepStrictEqual(Mor.adsText(true, { activity: "Ad covered", breaks: 2, problem: null, banner: null }),
-    { text: "Ad covered", detail: "2 ad breaks blocked", kind: "" });
+test("a break waited out on the last picture is said first, with the breaks blocked under it", () => {
+  assert.deepStrictEqual(Mor.adsText(true, { activity: "Last ad break waited out", breaks: 2, problem: null, banner: null }),
+    { text: "Last ad break waited out", detail: "2 ad breaks blocked", kind: "" });
   assert.deepStrictEqual(Mor.adsText(true, { activity: "Ad break over", breaks: 2, problem: null, banner: null }),
     { text: "2 ad breaks blocked", detail: null, kind: "" });
 });
