@@ -617,3 +617,16 @@ test("Twitch's maf-ad marker alone, which sits on playlists with no ad near, kee
   const out = await t.poll(media("own", 100, "llaa", { podAt: 102 }));
   assert.ok(out.includes(`https://edge.example/${SITE}/`), "the site feed taken as free of the ad");
 });
+
+test("the break is over once the newest segment is the stream's own, though the ad's are still in the window", async () => {
+  const t = bed();
+  await t.load();
+  await t.poll(media("own", 100, "llaa", { podAt: 102 }));
+  assert.ok(t.blocker.status().banner, "a break: the label is up");
+  const out = await t.poll(media("own", 100, "llaal", { podAt: 102 }));
+  const s = t.blocker.status();
+  assert.strictEqual(s.banner, null, "the stream is back: no label");
+  assert.strictEqual(s.onPlayer, false);
+  assert.ok(t.blocker.isBlank("https://ads.example/own/103.ts"), "the ad's segments left in the window still answered empty");
+  assert.ok(out.includes("https://edge.example/own/104.ts"));
+});

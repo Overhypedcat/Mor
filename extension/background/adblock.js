@@ -587,10 +587,13 @@ const MorAdblock = (() => {
         stream.newestAt = now;
       }
       stream.sameAt = now;
-      if (ads.length === 0) {
+      // The break is on while the newest segment is an ad: once the stream's own comes back, the player is on it
+      // (the ad's segments stay in the playlist's window 10-20 s more: ending the break only when they were gone
+      // kept the label up over the stream: his report, 2026-12-14). Those left over are still answered empty.
+      if (ads.length === 0 || (newest !== null && !ads.includes(newest.trim()))) {
         if (stream.inAd) this.breakOver(stream, now);
-        this.keepLists(stream, now);
-        return withoutAds(body, (u) => u);
+        if (ads.length === 0) this.keepLists(stream, now); // (no feed asked while an ad is in the window)
+        return withoutAds(body, ads.length ? (u) => this.blankFor(H.resolve(url, u), now) && u : (u) => u);
       }
       if (!stream.inAd) this.breakStarts(stream, body, now);
       this.reckonEnd(stream, body, now);

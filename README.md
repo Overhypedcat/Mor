@@ -33,8 +33,9 @@ FrankerFaceZ.
 - When no feed is free of the ad, or the feed gets the ad too, the ad's pieces of video reach Twitch's player empty:
   the stream waits on its last picture, silent, and the label says "No ad-free feed found, ad ends in 0:32". The time
   is read from the break's own length in Twitch's playlist and counts down by the clock; it never goes up.
-- When the break is over, Twitch's player is paused and played again at once, so its sound is in step with its
-  picture. A stream you paused yourself stays paused.
+- The break is over, and the label goes, as soon as the stream's own pieces come again (the ad's stay listed in
+  Twitch's playlist up to half a minute longer, still answered empty). Twitch's player is then paused and played
+  again at once, so its sound is in step with its picture. A stream you paused yourself stays paused.
 - The player's controls are never covered: pause, volume, quality, theatre mode and fullscreen work during a break as
   at any other time.
 - Mor's hub says the same as the label, and why when no feed was free of the ad ("No ad-free feed"). A break waited
