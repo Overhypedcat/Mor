@@ -268,8 +268,8 @@ Everything Mor keeps stays on your PC. There's no Mor account, no Mor server, no
 
 Mor needs Firefox 140 or newer on a computer; it does not work in Firefox for Android. The extension is on Firefox's
 add-on store ([Mor on addons.mozilla.org](https://addons.mozilla.org/firefox/addon/mor-twitch/)) and here. The ad
-blocker works with the extension alone. The music filter and the 1440p unlock need Mor's helper on your PC, on Windows 10 or 11,
-which the steps below set up (they add the extension too).
+blocker works with the extension alone. The music filter and the 1440p unlock need Mor's helper on your PC, on
+Windows 10 or 11, which the steps below set up (they add the extension too).
 
 ### Install
 
