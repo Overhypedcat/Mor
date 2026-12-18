@@ -218,3 +218,9 @@ test("a break waited out on the last picture is said first, with the breaks bloc
   assert.deepStrictEqual(Mor.adsText(true, { activity: "Ad break over", breaks: 2, problem: null, banner: null }),
     { text: "2 ad breaks blocked", detail: null, kind: "" });
 });
+
+test("the installer named is the system's own", () => {
+  assert.strictEqual(Mor.installer("linux"), "Install Mor.sh");
+  assert.strictEqual(Mor.installer("win"), "Install Mor.cmd");
+  assert.strictEqual(Mor.installer(undefined), "Install Mor.cmd");
+});

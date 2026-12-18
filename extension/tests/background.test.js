@@ -460,7 +460,7 @@ test("a helper that isn't installed is said in words the user can act on", async
   const port = m.tab(1, "someone");
   port.onMessage.fire({ type: "filter-start", sid: "s1" });
   const state = await m.ask({ type: "hub-state", tabId: 1 });
-  assert.match(state.helper.error, /Mor needs its helper on this PC: click Mor's button in the toolbar/);
+  assert.match(state.helper.error, /Mor needs its helper on this computer: click Mor's button in the toolbar/);
   assert.strictEqual(state.helper.missing, true); // the hub shows how to set it up
   assert.match(state.tab.filter.problem, /^Helper missing \| Mor needs its helper/); // and the player says so
 });

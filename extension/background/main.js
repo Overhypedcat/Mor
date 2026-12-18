@@ -224,12 +224,17 @@ const helper = {
   },
 };
 
-// Firefox found no helper registered for Mor: it isn't installed on this PC (only the extension is).
+// Firefox found no helper registered for Mor: it isn't installed on this computer (only the extension is).
 function isMissing(text) {
   return /no such native application|not found|manifest/i.test(text || "");
 }
 
 let justInstalled = false; // the extension was just installed: a missing helper opens the setup page
+// the system Firefox runs on ("win", "linux", ...): which installer the texts name
+let platformOs = "win";
+if (browser.runtime.getPlatformInfo) {
+  browser.runtime.getPlatformInfo().then((info) => { platformOs = info.os; }).catch(() => {});
+}
 
 function openSetup() {
   browser.tabs.create({ url: browser.runtime.getURL("hub/hub.html?page") });
@@ -249,7 +254,7 @@ function helperProblem(why) {
 
 function describeHelperError(text) {
   if (isMissing(text)) {
-    return "Mor needs its helper on this PC: click Mor's button in the toolbar to set it up";
+    return "Mor needs its helper on this computer: click Mor's button in the toolbar to set it up";
   }
   return `Mor's helper stopped: ${text}`;
 }
@@ -259,7 +264,7 @@ function onHelperMessage(message) {
     case "hello":
       helper.hello = message;
       helper.lastVersion = message.version; // (kept after the helper is let go)
-      // (only the servers: a missing tunnel program is checked by a helper that runs, as Install Mor.cmd may have
+      // (only the servers: a missing tunnel program is checked by a helper that runs, as the installer may have
       // put it back meanwhile)
       helper.known = { servers: message.servers || [] };
       break;
@@ -563,7 +568,7 @@ function unlockBlocker(tab, token) {
   if (!token) return "Not logged in | Log in to Twitch in Firefox to unlock 1440p";
   const known = helper.hello || helper.known;
   if (helper.hello && !helper.hello.tunnel) {
-    return "Tunnel missing | The tunnel program is missing, run Install Mor.cmd again";
+    return `Tunnel missing | The tunnel program is missing, run ${Mor.installer(platformOs)} again`;
   }
   if (known && known.servers.length === 0) return "No VPN servers | Add a VPN server to unlock 1440p";
   return null;
@@ -974,7 +979,7 @@ function sendAdLog() {
   else if (adLogUnsent.length > 0) adLogTimer = setTimeout(sendAdLog, 0);
 }
 
-// A report of how the ad blocker or the music filter stands now, saved by the helper on this PC (Mor\reports), for
+// A report of how the ad blocker or the music filter stands now, saved by the helper on this computer (Mor/reports), for
 // when one of them fails: -> {path} or {error}. A press while one is being made gets that one.
 function report(kind, askedFor) {
   if (reportsRunning.has(kind)) return reportsRunning.get(kind);
@@ -987,7 +992,7 @@ function report(kind, askedFor) {
 
 async function makeReport(kind, tabId) {
   const missing = { error: "Report not saved | Reports are saved by Mor's helper, which isn't installed" };
-  const tooOld = (version) => ({ error: `Report not saved | Helper ${version} can't save reports: run Install Mor.cmd from the latest release` });
+  const tooOld = (version) => ({ error: `Report not saved | Helper ${version} can't save reports: run ${Mor.installer(platformOs)} from the latest release` });
   if (helper.missing) return missing;
   if (!helper.hello) {
     // (started, or starting: which helper it is decides whether it can save a report)
@@ -1280,6 +1285,7 @@ async function hubState(askedFor) {
     token = await twitchToken(info && info.cookieStoreId);
   } catch (error) { /* the tab is gone */ }
   return {
+    os: platformOs,
     tabId,
     helper: { connected: Boolean(helper.port && helper.hello), error: helper.error,
       lastError: Date.now() - helper.lastErrorAt < LAST_ERROR_KEPT_MS ? helper.lastError : null,
