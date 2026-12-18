@@ -340,11 +340,11 @@ helper\.venv\Scripts\python extension\tests\fixtures\make_filter_fixture.py   # 
   it, so your antivirus has never seen it before. Some antivirus programs flag new, unknown programs like this as
   suspicious, especially `MorHelper.exe` and `wireproxy.exe`. The full source is in this repository. If your antivirus
   blocks a part of Mor, Mor says which part failed, and you can allow it in your antivirus.
-- **Linux: Firefox installed as a snap or a Flatpak.** Mor's helper has been tested with Firefox from the system's
-  packages (Debian's Firefox ESR). Ubuntu's Firefox, a snap, and Flathub's Firefox reach a helper through the
-  desktop's portal, which reads the same registration (`~/.mozilla/native-messaging-hosts`); that path is untested.
-  If the hub says "Helper missing" there although `Install Mor.sh` finished, Firefox may ask once to let Mor start
-  its helper: allow it, or use Firefox from your system's packages or Mozilla's.
+- **Linux: use Firefox from your system's packages or from Mozilla.** That is the Firefox Mor's helper is tested with
+  (Debian's Firefox ESR). Firefox from Flathub runs in a sandbox that keeps it from starting any helper program
+  (Mor's, a password manager's, any other), so the hub says "Helper missing" there; the ad blocker still works.
+  Ubuntu's Firefox, a snap, starts helpers through the desktop's portal, which reads the registration
+  `Install Mor.sh` writes; this has not been tested yet.
 - **The ad blocker depends on how Twitch delivers ads.** When Twitch changes how it marks ads or hands out streams,
   ads can get through until Mor is updated; Mor's hub says so ("Needs an update") when it sees a playlist it can't
   read. A stream in another tab that was already playing when the ad blocker was switched on, or when Mor was
