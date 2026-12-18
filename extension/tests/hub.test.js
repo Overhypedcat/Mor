@@ -252,3 +252,20 @@ test("the Ear condom's switch: a save that fails is said and the switch shows wh
   assert.strictEqual(h.$("guard-text").textContent, "Not saved");
   assert.match(h.$("guard-detail").textContent, /disk full/);
 });
+
+test("on Linux the setup steps, the helper's problems and the VPN guide name Linux's installer and platform", async () => {
+  const h = load();
+  h.state.os = "linux";
+  h.state.helper = { ...h.state.helper, version: "1.0.0", javascript: false };
+  await settle();
+  await h.context.refresh();
+  assert.strictEqual(h.$("setup-installer").textContent, 'sh "Install Mor.sh"');
+  assert.strictEqual(h.$("vpn-platform").textContent, "Linux");
+  assert.match(h.$("helper-error").textContent, /JavaScript runtime missing: run Install Mor\.sh again/);
+  assert.match(h.$("helper-error").textContent, /older than Mor 2\.0\.1: run Install Mor\.sh from the latest release/);
+  h.state.os = "win";
+  await h.context.refresh();
+  assert.strictEqual(h.$("setup-installer").textContent, "Install Mor.cmd");
+  assert.strictEqual(h.$("vpn-platform").textContent, "Windows");
+  assert.match(h.$("helper-error").textContent, /Node\.js missing: run Install Mor\.cmd again/);
+});

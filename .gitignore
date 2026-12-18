@@ -4,6 +4,10 @@ __pycache__/
 helper/MorHelper.exe
 web-ext-artifacts/
 .amo-keys
-Mor.xpi
+Mor*.xpi
 extension/.amo-upload-uuid
 CLAUDE.md
+
+# the helper's Flatpak (built by tools/build-flatpak.ps1, attached to each release)
+*.flatpak
+.flatpak-builder/

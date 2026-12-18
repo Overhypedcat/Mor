@@ -1,0 +1,57 @@
+# Mor's helper as a Flatpak, for Firefox on Linux (built by tools/build-flatpak.ps1). Firefox starts it through the
+# launcher `mor-helper register` writes (flatpak run ... mor-helper), as Mor's native messaging host.
+app-id: io.github.overhypedcat.MorHelper
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: mor-helper
+finish-args:
+  # Twitch, Shazam, YouTube, and the WireGuard tunnel
+  - --share=network
+  # where Firefox looks for the helper (`mor-helper register` writes Mor's entry there)
+  - --filesystem=~/.mozilla/native-messaging-hosts:create
+modules:
+  - name: python-packages
+    buildsystem: simple
+    build-commands:
+      - pip3 install --no-index --no-deps --no-build-isolation --prefix=${FLATPAK_DEST} *.whl
+    sources:
+      - python-deps.json
+
+  # the tunnel program for region-locked qualities (github.com/windtf/wireproxy), checked against its release's
+  # checksums.txt
+  - name: wireproxy
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 wireproxy ${FLATPAK_DEST}/bin/wireproxy
+    sources:
+      - type: archive
+        url: https://github.com/windtf/wireproxy/releases/download/v1.1.3/wireproxy_linux_amd64.tar.gz
+        sha256: e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c
+        strip-components: 0
+
+  # the JavaScript runtime YouTube's song downloads need (yt-dlp), checked against its release's sha256sum
+  - name: deno
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 deno ${FLATPAK_DEST}/bin/deno
+    sources:
+      - type: archive
+        url: https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-unknown-linux-gnu.zip
+        sha256: 96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909
+        strip-components: 0
+
+  - name: mor-helper
+    buildsystem: simple
+    build-commands:
+      - pip3 install --no-index --no-deps --no-build-isolation --prefix=${FLATPAK_DEST} .
+      - install -Dm755 mor-helper.sh ${FLATPAK_DEST}/bin/mor-helper
+    sources:
+      - type: dir
+        path: ../../helper
+        skip: [.venv, tests, launcher, MorHelper.exe, build, mor_helper.egg-info]
+      - type: script
+        dest-filename: mor-helper.sh
+        commands:
+          - export PYTHONUTF8=1
+          - exec python3 -m mor_helper "$@"

@@ -62,7 +62,8 @@ class HostTests(unittest.TestCase):
         FakeSession.made = []
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        patcher = mock.patch.dict(os.environ, {"APPDATA": self.tmp.name, "LOCALAPPDATA": self.tmp.name})
+        patcher = mock.patch.dict(os.environ, {"APPDATA": self.tmp.name, "LOCALAPPDATA": self.tmp.name,
+                                                     "XDG_CONFIG_HOME": self.tmp.name, "XDG_DATA_HOME": self.tmp.name})
         patcher.start()
         self.addCleanup(patcher.stop)
 

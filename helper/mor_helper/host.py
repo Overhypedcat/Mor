@@ -1,6 +1,6 @@
 """The helper as Firefox starts it: a native messaging host, talking to Mor's extension over its stdin and stdout
 (each message a 4-byte length, then JSON). It has no window; it lives as long as the extension keeps it connected
-and ends when Firefox closes the connection, taking the tunnel with it (winjob).
+and ends when Firefox closes the connection, taking the tunnel with it (winjob on Windows, vpn.WATCHED on Linux).
 
 What it does for the extension: the music filter's thinking for each tab (session.py), the 1440p unlock's asks
 through the VPN (unlock.py), and the VPN servers' list. Anything that goes wrong is answered, never dropped.
@@ -19,7 +19,7 @@ from mor_helper.musicfilter import relay, songs, status
 from mor_helper.session import FilterSession
 from mor_helper.youtube import js_runtimes
 
-VERSION = "2.3.3"
+VERSION = "2.4.0"
 log = logging.getLogger("mor")
 ads_log = logging.getLogger("mor.ads")
 LOG_LINES_AT_ONCE = 500

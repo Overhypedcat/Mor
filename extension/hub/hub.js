@@ -40,12 +40,12 @@ function renderHelper() {
   const problems = [];
   if (h.error && !h.missing) problems.push(h.error);
   if (h.connected && h.javascript === false) {
-    problems.push("Node.js missing: run Install Mor.cmd again");
+    problems.push(`${state.os === "linux" ? "JavaScript runtime" : "Node.js"} missing: run ${Mor.installer(state.os)} again`);
   }
   if (h.lastError) problems.push(h.lastError);
   const mine = browser.runtime.getManifest().version;
   if (h.connected && Mor.helperOutdated(h.version, mine)) {
-    problems.push(`Helper ${h.version} is older than Mor ${mine}: run Install Mor.cmd from the latest release`);
+    problems.push(`Helper ${h.version} is older than Mor ${mine}: run ${Mor.installer(state.os)} from the latest release`);
   }
   $("helper-error").textContent = problems.join("\n");
   show($("helper-error"), problems.length > 0);
@@ -334,8 +334,18 @@ function crossIcon() {
   return svg;
 }
 
+// The setup steps and the VPN guide for the system Firefox runs on.
+function renderSystem() {
+  const linux = state.os === "linux";
+  $("setup-run").textContent = linux ? "Unzip it, open a terminal in the folder, and run " : "Unzip it, and double-click ";
+  $("setup-installer").textContent = linux ? 'sh "Install Mor.sh"' : "Install Mor.cmd";
+  $("setup-after").textContent = linux ? " (it needs Flatpak)." : " in the folder.";
+  $("vpn-platform").textContent = linux ? "Linux" : "Windows";
+}
+
 function render() {
   if (!state) return;
+  renderSystem();
   renderHelper();
   renderAds();
   renderFilter();

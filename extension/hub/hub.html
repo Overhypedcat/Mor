@@ -16,12 +16,13 @@
   <p class="alert" id="helper-error" hidden></p>
 
   <section class="card setup" id="setup" hidden>
-    <h2>Mor's helper isn't on this PC</h2>
-    <p class="sub">The music filter and the 1440p unlock work through a small helper program that runs on your PC while
-      you watch Twitch. It isn't installed yet. It's for Windows 10 and 11. The ad blocker works without it.</p>
+    <h2>Mor's helper isn't on this computer</h2>
+    <p class="sub">The music filter and the 1440p unlock work through a small helper program that runs on your computer
+      while you watch Twitch. It isn't installed yet. It's for Windows 10 and 11, and for Linux. The ad blocker works
+      without it.</p>
     <ol>
       <li>Download Mor from <a href="https://github.com/Overhypedcat/Mor/releases/latest" target="_blank" rel="noopener">its latest release on GitHub</a>: <b>Source code (zip)</b>.</li>
-      <li>Unzip it, and double-click <b>Install Mor.cmd</b> in the folder.</li>
+      <li><span id="setup-run">Unzip it, and double-click </span><b id="setup-installer">Install Mor.cmd</b><span id="setup-after"> in the folder.</span></li>
       <li>When it says Mor is set up, come back here and press <b>Check again</b>.</li>
     </ol>
     <div class="actions">
@@ -118,7 +119,7 @@
       <ol>
         <li>Make a free account at <a href="https://protonvpn.com/free-vpn" target="_blank" rel="noopener">protonvpn.com</a>, or sign in to yours.</li>
         <li>Open <a href="https://account.protonvpn.com/downloads" target="_blank" rel="noopener">account.protonvpn.com/downloads</a> and scroll to <b>WireGuard configuration</b>.</li>
-        <li>Give the config any name, and pick <b>Windows</b> as the platform.</li>
+        <li>Give the config any name, and pick <b id="vpn-platform">Windows</b> as the platform.</li>
         <li>Under VPN options, set <b>NetShield blocker filtering</b> to <b>No filter</b>.</li>
         <li>In the server list, pick a <b>free</b> server in the <b>Netherlands</b> or the <b>United States</b> and press <b>Create</b>.</li>
         <li>Press <b>Download</b>: you get a <b>.conf</b> file. Make two or three, on different servers, in case one is busy.</li>

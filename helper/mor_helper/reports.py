@@ -1,5 +1,6 @@
 """Reports the user makes from Mor's hub when the ad blocker or the music filter fails: how things stood at that
-moment, saved on this PC (%LOCALAPPDATA%\\Mor\\reports), one folder each, for the user to look at or send along.
+moment, saved on this computer (the reports folder in Mor's local folder, paths.local()), one folder each, for the
+user to look at or send along.
 Nothing here is sent anywhere. Only the latest KEEP stay.
 
 A report folder holds report.json (how the extension, the page and the helper stood), log.txt (what led up to it)

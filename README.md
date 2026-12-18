@@ -239,7 +239,7 @@ The song removal in the tab is tested sample for sample against the helper's Pyt
 
 ### What goes where
 
-Everything Mor keeps stays on your PC. There's no Mor account, no Mor server, no analytics and no telemetry. The full
+Everything Mor keeps stays on your computer. There's no Mor account, no Mor server, no analytics and no telemetry. The full
 [privacy policy](PRIVACY.md) says what goes where.
 
 - **What goes out to the internet**: short clips of the stream's sound (5 or 10 seconds) to Shazam to name the song;
@@ -260,6 +260,9 @@ Everything Mor keeps stays on your PC. There's no Mor account, no Mor server, no
   `%LOCALAPPDATA%\Mor\unnamed` (about 20 MB at most), and the reports you save from the hub in
   `%LOCALAPPDATA%\Mor\reports` (the latest 20, a music filter's with a minute of the stream's sound). Mor sends none
   of these anywhere.
+- **On Linux** the same files are in the helper's Flatpak folder: the VPN profiles in
+  `~/.var/app/io.github.overhypedcat.MorHelper/config/Mor/vpn` (readable only by your user), everything else in
+  `~/.var/app/io.github.overhypedcat.MorHelper/data/Mor`.
 - **Permissions the extension asks for**: Twitch's sites (to hear and filter the player's sound, and to read and
   rewrite its playlists), proxy (to send only that tab's Twitch video through the VPN), cookies (to read the Twitch login cookie),
   native messaging (to talk to the helper), and storage (your on/off choices and the Ear condom's limit).
@@ -268,10 +271,10 @@ Everything Mor keeps stays on your PC. There's no Mor account, no Mor server, no
 
 Mor needs Firefox 140 or newer on a computer; it does not work in Firefox for Android. The extension is on Firefox's
 add-on store ([Mor on addons.mozilla.org](https://addons.mozilla.org/firefox/addon/mor-twitch/)) and here. The ad
-blocker works with the extension alone. The music filter and the 1440p unlock need Mor's helper on your PC, on
-Windows 10 or 11, which the steps below set up (they add the extension too).
+blocker works with the extension alone. The music filter and the 1440p unlock need Mor's helper on your computer, on
+Windows 10 or 11 or on Linux (x86-64, with Flatpak), which the steps below set up (they add the extension too).
 
-### Install
+### Install on Windows
 
 1. Download Mor from the [latest release](https://github.com/Overhypedcat/Mor/releases) (**Source code (zip)**)
    and unzip it, or clone this repository.
@@ -284,6 +287,20 @@ winget), the helper's Python packages in a folder of its own (`helper\.venv`), a
 GitHub release, checked against its published checksum). It builds `MorHelper.exe` with the C# compiler that comes
 with Windows. Running it again repairs or updates Mor.
 
+### Install on Linux
+
+1. Install Flatpak if your system doesn't have it yet ([flatpak.org/setup](https://flatpak.org/setup/)).
+2. Download Mor from the [latest release](https://github.com/Overhypedcat/Mor/releases) (**Source code (zip)**)
+   and unzip it, or clone this repository.
+3. Open a terminal in Mor's folder and run **`sh "Install Mor.sh"`**. It installs the helper and then opens Firefox to
+   add the extension: press **Add**.
+4. Open a Twitch channel and click Mor's purple smiley in the toolbar.
+
+The helper comes as a Flatpak (`io.github.overhypedcat.MorHelper`, downloaded from the same release and installed for
+your user only), with everything it needs inside: Python and its packages, `wireproxy` and Deno (for YouTube's song
+downloads). Flathub is added as a source for the Freedesktop runtime it runs on. The installer then tells Firefox
+where the helper is (`~/.mozilla/native-messaging-hosts/mor_helper.json`). Running it again repairs or updates Mor.
+
 ### Add VPN servers for the 1440p unlock
 
 The hub has these steps too, under "How to add Proton VPN servers".
@@ -291,7 +308,7 @@ The hub has these steps too, under "How to add Proton VPN servers".
 1. Make a free account at [protonvpn.com](https://protonvpn.com/free-vpn), or sign in to yours.
 2. Open [account.protonvpn.com/downloads](https://account.protonvpn.com/downloads) and scroll to **WireGuard
    configuration**.
-3. Give the config any name, and pick **Windows** as the platform.
+3. Give the config any name, and pick **Windows** or **Linux** as the platform (your computer's).
 4. Under VPN options, set **NetShield blocker filtering** to **No filter**.
 5. In the server list, pick a **free** server in the **Netherlands** or the **United States** and press **Create**.
 6. Press **Download** to get a `.conf` file. Make two or three on different servers, in case one is busy.
@@ -302,12 +319,14 @@ The free Proton plan allows one connection at a time: while Mor uses a server, k
 ### Uninstall
 
 1. Remove Mor in Firefox: **Add-ons and themes > Extensions > Mor > Remove**.
-2. Double-click **`Uninstall Mor.cmd`**: it removes the helper's registration and Mor's data from your PC.
+2. On Windows double-click **`Uninstall Mor.cmd`**; on Linux run **`sh "Uninstall Mor.sh"`** in Mor's folder. It
+   removes the helper's registration, the helper (on Linux its Flatpak) and Mor's data from your computer.
 3. Delete Mor's folder.
 
 ### Run the tests
 
-After `Install Mor.cmd` has run, from Mor's folder:
+After `Install Mor.cmd` has run, from Mor's folder (on Linux, after `python3 -m venv helper/.venv` and
+`helper/.venv/bin/pip install -e helper`, the same with `helper/.venv/bin/python`):
 
 ```
 helper\.venv\Scripts\python -m unittest discover -s helper\tests     # the helper's tests

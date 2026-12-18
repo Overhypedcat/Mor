@@ -49,9 +49,14 @@ Nothing else is sent anywhere.
   playlists, the recent log) and, for the music filter, the last minute of the stream's sound. The latest 20 are
   kept. They are never sent anywhere by Mor; you choose whether to send one along with a problem report.
 
+The folders above are Windows'. On Linux the helper keeps the VPN server files in
+`~/.var/app/io.github.overhypedcat.MorHelper/config/Mor/vpn` (readable only by your user), and everything else in
+`~/.var/app/io.github.overhypedcat.MorHelper/data/Mor`.
+
 ## Removing it
 
-Remove the extension in Firefox (Add-ons and themes > Extensions > Mor > Remove) and run `Uninstall Mor.cmd` from
+Remove the extension in Firefox (Add-ons and themes > Extensions > Mor > Remove) and run `Uninstall Mor.cmd` (on Linux
+`sh "Uninstall Mor.sh"`) from
 Mor's folder: it removes the helper's registration and everything listed above under "What stays on your PC".
 
 ## Contact
