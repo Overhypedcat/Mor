@@ -813,12 +813,34 @@ browser.proxy.onRequest.addListener((details) => {
   return { type: "socks", host: "127.0.0.1", port: entry.port, proxyDNS: true };
 }, { urls: [...TUNNEL_HOSTS, "https://gql.twitch.tv/*"] });
 
+// Firefox calls this only when routing one request threw (proxy.onRequest's answer, or Firefox reading the request),
+// never for the network or the tunnel: that request went its default way, the others still go through the tunnel.
+// So it goes into the log, not onto the screen.
 browser.proxy.onError.addListener((error) => {
-  if (movingServer) return; // (the old tunnel is stopped on purpose while the next server starts)
-  for (const [tabId] of vpnTabs) {
-    noteUnlock(tabId, { via: true, error: `Tunnel failed | The VPN tunnel failed: ${error.message}` });
-  }
+  for (const [tabId] of vpnTabs) noteAds(tabId, `Routing a request through the VPN threw: ${error.message}`);
 });
+
+// The tunnel itself refusing or failing a tab's request: the problem shows until a request gets through it again.
+const TUNNEL_ERROR = /^NS_ERROR_(PROXY_|SOCKS_|UNKNOWN_PROXY_HOST)/;
+const MOVED_LEFTOVERS_MS = 3000;
+browser.webRequest.onErrorOccurred.addListener((details) => {
+  // (the old tunnel stops on purpose in a move; requests sent to it before the move fail for a moment after)
+  if (movingServer || Date.now() - movedAt < MOVED_LEFTOVERS_MS || !TUNNEL_ERROR.test(details.error || "")) return;
+  const tab = tabs.get(details.tabId);
+  if (!tab || !tab.unlock || !tab.unlock.via || !vpnTabs.has(details.tabId)) return;
+  const working = tab.unlock.error ? tab.unlock.working : tab.unlock;
+  if (!working) return;
+  if (!tab.unlock.error) noteAds(details.tabId, `Tunnel failed: ${details.error}`);
+  noteUnlock(details.tabId, { via: true, error: `Tunnel failed | The VPN tunnel refused Twitch's video: ${details.error}`, working });
+}, { urls: TUNNEL_HOSTS });
+browser.webRequest.onCompleted.addListener((details) => {
+  // (only a request that went through the tunnel: Twitch's list of qualities always goes direct, a cached piece not at all)
+  if (details.fromCache || !details.proxyInfo || !/^socks/.test(details.proxyInfo.type || "")) return;
+  const tab = tabs.get(details.tabId);
+  if (!tab || !tab.unlock || !tab.unlock.working || !vpnTabs.has(details.tabId)) return;
+  noteAds(details.tabId, "Tunnel working again");
+  noteUnlock(details.tabId, tab.unlock.working);
+}, { urls: TUNNEL_HOSTS });
 
 // the ad blocker
 

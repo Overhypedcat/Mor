@@ -64,6 +64,7 @@ function load({ cookie = "tok", nativeFails = false, nativeMissing = false, save
     cookies: { get: async () => (cookie ? { value: cookie } : null) },
     webRequest: {
       onBeforeRequest: event(), onHeadersReceived: event(), onBeforeSendHeaders: event(), onErrorOccurred: event(),
+      onCompleted: event(),
       filterResponseData: () => {
         const f = { written: [], write: (d) => f.written.push(d), close: () => { f.closed = true; } };
         filters.push(f);
@@ -1462,4 +1463,29 @@ test("a stream whose playlist stopped getting new pieces is the streamer's stall
   starved(m, 1, "someone");
   await tick();
   assert.strictEqual(m.natives.at(-1).sent.filter((x) => x.type === "unlock").length, asks);
+});
+
+test("the tunnel refusing a request shows until a request gets through; a routing error only goes into the log", async () => {
+  const m = load();
+  await unlockedTab(m);
+  const unlock = async () => ({ ...(await m.ask({ type: "hub-state", tabId: 1 })).tab.unlock });
+  const fine = { via: true, server: "wg-NL-FREE-1", extra: ["1440p60"] };
+  const piece = "https://a.hls.ttvnw.net/v1/segment/x";
+  const socks = { type: "socks", host: "127.0.0.1", port: 5555, proxyDNS: true };
+  m.browser.proxy.onError.fire({ message: "NS_ERROR_ABORT" });
+  same(await unlock(), fine);
+  assert.match(vm.runInContext("adLog", m.context).join("\n"), /Routing a request through the VPN threw: NS_ERROR_ABORT/);
+  m.browser.webRequest.onErrorOccurred.fire({ tabId: 1, error: "NS_BASE_STREAM_CLOSED", url: piece }); // (let go of)
+  same(await unlock(), fine);
+  m.browser.webRequest.onErrorOccurred.fire({ tabId: 1, error: "NS_ERROR_PROXY_CONNECTION_REFUSED", url: piece });
+  m.browser.webRequest.onErrorOccurred.fire({ tabId: 1, error: "NS_ERROR_PROXY_CONNECTION_REFUSED", url: piece });
+  assert.match((await unlock()).error, /^Tunnel failed \| /);
+  // (a request that didn't go through the tunnel says nothing about it)
+  m.browser.webRequest.onCompleted.fire({ tabId: 1, url: "https://usher.ttvnw.net/api/channel/hls/someone.m3u8" });
+  m.browser.webRequest.onCompleted.fire({ tabId: 1, url: piece, fromCache: true, proxyInfo: socks });
+  assert.match((await unlock()).error, /^Tunnel failed \| /);
+  m.browser.webRequest.onCompleted.fire({ tabId: 1, url: piece, proxyInfo: socks });
+  same(await unlock(), fine);
+  m.browser.webRequest.onCompleted.fire({ tabId: 1, url: piece, proxyInfo: socks }); // (nothing to clear)
+  same(await unlock(), fine);
 });
