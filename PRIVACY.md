@@ -51,7 +51,9 @@ Nothing else is sent anywhere.
 
 The folders above are Windows'. On Linux the helper keeps the VPN server files in
 `~/.var/app/io.github.overhypedcat.MorHelper/config/Mor/vpn` (readable only by your user), and everything else in
-`~/.var/app/io.github.overhypedcat.MorHelper/data/Mor`.
+`~/.var/app/io.github.overhypedcat.MorHelper/data/Mor`. Its background service (for Firefox from a snap or Flathub)
+listens on `127.0.0.1:48613`, which only programs on this computer can reach, and lets in only Firefox's extensions
+run by your own user; it writes a short log of its own (`service.log`) next to the helper's.
 
 ## Removing it
 

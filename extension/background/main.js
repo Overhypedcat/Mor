@@ -128,7 +128,7 @@ const helper = {
     if (this.port) return this.port;
     let port;
     try {
-      port = browser.runtime.connectNative(HELPER);
+      port = openHelper();
     } catch (error) {
       this.error = describeHelperError(error.message);
       this.missing = isMissing(error.message);
@@ -234,6 +234,19 @@ let justInstalled = false; // the extension was just installed: a missing helper
 let platformOs = "win";
 if (browser.runtime.getPlatformInfo) {
   browser.runtime.getPlatformInfo().then((info) => { platformOs = info.os; }).catch(() => {});
+}
+
+// On Linux a Firefox that can't start the helper itself (snap, Flathub) reaches it through its background service
+// (helper-port.js); native messaging is always tried first. (navigator.platform: getPlatformInfo's
+// answer may not be in yet at the first connection.)
+function onLinux() {
+  return platformOs === "linux" || /^linux/i.test((typeof navigator !== "undefined" && navigator.platform) || "");
+}
+
+function openHelper() {
+  const native = () => browser.runtime.connectNative(HELPER);
+  if (!onLinux() || typeof WebSocket === "undefined") return native();
+  return MorHelperPort.open({ WebSocket, connectNative: native });
 }
 
 function openSetup() {

@@ -127,8 +127,14 @@ Mor's toolbar button opens its hub:
 
 Mor has two parts: the Firefox extension, and a small helper program on your PC that the extension starts through
 Firefox's native messaging. The ad blocker is all in the extension; the music filter and the 1440p unlock use the
-helper. The helper has no window, opens no network port, runs only while the extension needs it,
-and ends when Firefox closes. Only the extension with Mor's id can start it.
+helper. The helper has no window, runs only while the extension needs it, and ends when Firefox closes. Only the
+extension with Mor's id can start it.
+
+On Linux, Firefox from a snap (Ubuntu's own) or from Flathub runs in a sandbox that can't start helper programs, so
+the helper also has a small background service there, started with your login: it waits on `127.0.0.1:48613` (this
+computer only) and, for each connection from Mor's extension, starts the same helper and passes its messages
+through, so the helper still runs only while the extension needs it. It lets in only Firefox's extensions (a web
+page can't connect) run by your own user. The extension uses it only when Firefox can't start the helper itself.
 
 ### The ad blocker
 
@@ -299,7 +305,9 @@ with Windows. Running it again repairs or updates Mor.
 The helper comes as a Flatpak (`io.github.overhypedcat.MorHelper`, downloaded from the same release and installed for
 your user only), with everything it needs inside: Python and its packages, `wireproxy` and Deno (for YouTube's song
 downloads). Flathub is added as a source for the Freedesktop runtime it runs on. The installer then tells Firefox
-where the helper is (`~/.mozilla/native-messaging-hosts/mor_helper.json`). Running it again repairs or updates Mor.
+where the helper is (`~/.mozilla/native-messaging-hosts/mor_helper.json`) and sets up the helper's background
+service (`~/.config/systemd/user/mor-helper.service`, started with each login), which Firefox from a snap or from
+Flathub needs. Running it again repairs or updates Mor.
 
 ### Add VPN servers for the 1440p unlock
 
@@ -340,11 +348,10 @@ helper\.venv\Scripts\python extension\tests\fixtures\make_filter_fixture.py   # 
   it, so your antivirus has never seen it before. Some antivirus programs flag new, unknown programs like this as
   suspicious, especially `MorHelper.exe` and `wireproxy.exe`. The full source is in this repository. If your antivirus
   blocks a part of Mor, Mor says which part failed, and you can allow it in your antivirus.
-- **Linux: use Firefox from your system's packages or from Mozilla.** That is the Firefox Mor's helper is tested with
-  (Debian's Firefox ESR). Firefox from Flathub runs in a sandbox that keeps it from starting any helper program
-  (Mor's, a password manager's, any other), so the hub says "Helper missing" there; the ad blocker still works.
-  Ubuntu's Firefox, a snap, starts helpers through the desktop's portal, which reads the registration
-  `Install Mor.sh` writes; this has not been tested yet.
+- **Linux: every Firefox works, the background service is for the sandboxed ones.** Firefox from your system's
+  packages or from Mozilla can start the helper itself; Firefox from a snap or from Flathub reaches it through the
+  helper's background service, which needs a system with systemd user sessions (most desktops: Ubuntu, Debian,
+  Fedora, Mint, Arch). Without one, `Install Mor.sh` says so, and those two Firefox builds show "Helper missing".
 - **The ad blocker depends on how Twitch delivers ads.** When Twitch changes how it marks ads or hands out streams,
   ads can get through until Mor is updated; Mor's hub says so ("Needs an update") when it sees a playlist it can't
   read. A stream in another tab that was already playing when the ad blocker was switched on, or when Mor was

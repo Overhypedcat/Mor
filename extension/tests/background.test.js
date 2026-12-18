@@ -29,7 +29,7 @@ function fakePort(name, sender) {
   return port;
 }
 
-function load({ cookie = "tok", nativeFails = false, nativeMissing = false, saved = {} } = {}) {
+function load({ cookie = "tok", nativeFails = false, nativeMissing = false, saved = {}, linux = false } = {}) {
   const opened = [];
   const natives = [];
   const filters = [];
@@ -78,12 +78,18 @@ function load({ cookie = "tok", nativeFails = false, nativeMissing = false, save
   const unrefTimeout = (fn, ms) => { const t = setTimeout(fn, ms); t.unref(); timeouts.push({ fn, ms, t }); return t; };
   const context = { browser, console, setTimeout: unrefTimeout, clearTimeout, Date, URL, TextDecoder, TextEncoder, btoa, atob,
     Promise, Error, AbortController, fetch: (url, init) => api.fetch(url, init) };
+  const sockets = []; // Linux: the background service's WebSocket, opened or refused by the test
+  if (linux) {
+    context.navigator = { platform: "Linux x86_64" };
+    context.WebSocket = class { constructor(url) { this.url = url; this.sent = []; sockets.push(this); }
+      send(data) { this.sent.push(JSON.parse(data)); } close() { this.closed = true; } };
+  }
   vm.createContext(context);
-  for (const file of ["../lib/shared.js", "../lib/hls.js", "../background/adblock.js", "../background/main.js"]) {
+  for (const file of ["../lib/shared.js", "../lib/hls.js", "../background/adblock.js", "../background/helper-port.js", "../background/main.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, file), "utf8"), context, { filename: file });
   }
   const api = {
-    browser, natives, filters, reloaded, stored, context, opened,
+    browser, natives, filters, reloaded, stored, context, opened, sockets,
     tab(id, channel) {
       const port = fakePort("mor-tab", { tab: { id } });
       browser.runtime.onConnect.fire(port);
@@ -463,6 +469,24 @@ test("a helper that isn't installed is said in words the user can act on", async
   assert.match(state.helper.error, /Mor needs its helper on this computer: click Mor's button in the toolbar/);
   assert.strictEqual(state.helper.missing, true); // the hub shows how to set it up
   assert.match(state.tab.filter.problem, /^Helper missing \| Mor needs its helper/); // and the player says so
+});
+
+test("on Linux the helper's background service is used only when Firefox can't start the helper", async () => {
+  const plain = load({ linux: true }); // Firefox from the system or Mozilla: native messaging, no local port
+  plain.tab(1, "someone").onMessage.fire({ type: "filter-start", sid: "s1" });
+  assert.strictEqual(plain.natives.length, 1);
+  assert.strictEqual(plain.sockets.length, 0);
+
+  const m = load({ linux: true, nativeMissing: true }); // snap or Flathub Firefox
+  m.tab(1, "someone").onMessage.fire({ type: "filter-start", sid: "s1" });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.strictEqual(m.sockets[0].url, "ws://127.0.0.1:48613/");
+  m.sockets[0].onopen();
+  assert.strictEqual(m.sockets[0].sent[0].type, "hello");
+  m.sockets[0].onmessage({ data: JSON.stringify({ type: "hello", version: "2.5.0", tunnel: true, servers: [] }) });
+  const state = await m.ask({ type: "hub-state", tabId: 1 });
+  assert.strictEqual(state.helper.version, "2.5.0");
+  assert.strictEqual(state.helper.missing, false);
 });
 
 test("a helper that stops is told to each tab using it", async () => {

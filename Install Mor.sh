@@ -1,5 +1,6 @@
 #!/bin/sh
-# Sets Mor up on Linux (or repairs or updates it): Mor's helper as a Flatpak, Firefox's registration of it, and then
+# Sets Mor up on Linux (or repairs or updates it): Mor's helper as a Flatpak, Firefox's registration of it, the
+# helper's background service (for Firefox from a snap or Flathub, which can't start the helper itself), and then
 # the extension itself in Firefox. Run it from Mor's folder: sh "Install Mor.sh". Safe to run again. Everything
 # stays in your user account (no root, nothing system-wide).
 set -u
@@ -36,12 +37,48 @@ if [ -z "$BUNDLE" ]; then
   fetch "$RELEASE/Mor-helper.flatpak" "$BUNDLE" || { rm -f "$BUNDLE";
     fail "Mor $VERSION's helper couldn't be downloaded from GitHub ($RELEASE)"; }
 fi
-flatpak install --user -y --noninteractive --reinstall "$BUNDLE" || fail "the helper's Flatpak couldn't be installed"
+UPDATING=""
+if flatpak info "$APP" >/dev/null 2>&1; then
+  UPDATING=" (the old helper was already removed for the update: run this again once the cause is fixed)"
+  # (an update: Flatpak won't install a bundle over an installed one, even with --reinstall, so the old one goes
+  # first; its data in ~/.var/app, VPN servers included, stays)
+  systemctl --user stop mor-helper.service >/dev/null 2>&1
+  flatpak kill "$APP" >/dev/null 2>&1
+  flatpak uninstall --user -y --noninteractive "$APP" >/dev/null ||
+    fail "the old helper couldn't be removed for the update: close Firefox and run this again"
+fi
+flatpak install --user -y --noninteractive "$BUNDLE" || fail "the helper's Flatpak couldn't be installed$UPDATING"
 [ -n "$DOWNLOADED" ] && rm -f "$DOWNLOADED"  # (installed: the download isn't needed again)
 echo "Installed"
 
 step "Telling Firefox where the helper is"
 flatpak run "$APP" register || fail "the helper couldn't register itself with Firefox"
+
+step "The helper's background service"
+# (a user service, started with each login: Firefox from a snap or Flathub reaches the helper through it)
+UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+  mkdir -p "$UNITS" || fail "the folder $UNITS couldn't be made"
+  cat > "$UNITS/mor-helper.service" <<UNIT || fail "the service's file couldn't be written in $UNITS"
+[Unit]
+Description=Mor's helper, for Mor's Firefox extension
+
+[Service]
+ExecStart=$(command -v flatpak) run --die-with-parent --command=mor-helper $APP serve
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=default.target
+UNIT
+  systemctl --user daemon-reload && systemctl --user enable mor-helper.service >/dev/null 2>&1 &&
+    systemctl --user restart mor-helper.service ||
+    fail "the helper's background service couldn't be started (systemctl --user status mor-helper says why)"
+  echo "Running, and started with each login"
+else
+  echo "Skipped: this system has no systemd user session. Firefox from your system's packages or from Mozilla"
+  echo "starts the helper itself; Firefox from a snap or Flathub needs this service and can't use the helper."
+fi
 
 step "The extension"
 # (only this version's: a clone updated with git pull keeps the last version's download)
