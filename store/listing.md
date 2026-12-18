@@ -32,13 +32,13 @@ Twitch offers its 1440p (Enhanced Broadcasting, HEVC) copies only in some countr
 Mor's toolbar button says what each feature is doing and, when something goes wrong, why. A report button saves the moment on your PC (state, recent log, and for the music remover the last minute of the stream's sound), to look at or attach to a problem report on GitHub.
 
 **The helper (music remover and 1440p unlock)**
-The music remover and the 1440p unlock work through a small helper program on your PC (Windows 10 and 11), which Firefox starts only while Mor needs it. It has no window and stops when you leave Twitch or close Firefox. Install it once: download Mor from https://github.com/Overhypedcat/Mor/releases/latest (Source code zip), unzip it, and double-click Install Mor.cmd. Mor's toolbar button shows these steps when the helper is missing. The ad blocker works without it.
+The music remover and the 1440p unlock work through a small helper program on your computer (Windows 10 and 11, or Linux with Flatpak), which Firefox starts only while Mor needs it. It has no window and stops when you leave Twitch or close Firefox. Install it once: download Mor from https://github.com/Overhypedcat/Mor/releases/latest (Source code zip), unzip it, and double-click Install Mor.cmd (on Linux, run sh "Install Mor.sh" in the folder). Mor's toolbar button shows these steps when the helper is missing. The ad blocker works without it.
 
 **Heads-up**
 - When Twitch has no ad-free feed, the stream waits on its last picture until the ad is over, and Mor's toolbar button says why no feed was used. When Twitch changes how it delivers ads, some can get through until Mor is updated.
 - Some songs won't be removed: niche songs Shazam doesn't know, or versions YouTube doesn't have (remixes, sped-up or live versions). Mor says so when it happens.
 - Loud music can leave faint traces, since Twitch re-encodes each stream's sound.
-- Your antivirus may flag the helper as unknown the first time (a false positive): it's built on your PC when you install it. The full source is on GitHub.
+- On Windows, your antivirus may flag the helper as unknown the first time (a false positive): it's built on your PC when you install it. The full source is on GitHub.
 
 **Privacy:** nothing about you is collected. Short clips of the stream's sound go to Shazam to name songs; songs are searched and downloaded from YouTube; the ad blocker asks Twitch for other feeds of the stream with the login the Twitch page itself sends, and a random device id of its own. Everything else (your VPN files, your Twitch login, song copies, logs and reports) stays on your PC. No account, no analytics, no telemetry.
 
@@ -79,7 +79,7 @@ Paste the text of PRIVACY.md (https://github.com/Overhypedcat/Mor/blob/main/PRIV
 
 Mor is open source: https://github.com/Overhypedcat/Mor (extension in `extension/`, helper in `helper/`). None of the extension's code is minified, bundled or generated; the uploaded files are the repository's `extension/` folder as is (tests excluded). No remote code is loaded or run by the extension.
 
-The extension talks over native messaging (`mor_helper`) to a helper the user installs from the GitHub repository (`Install Mor.cmd`: a Python environment, a small C# launcher built on the user's PC with Windows' own compiler, and the open-source wireproxy, checked against its published SHA-256). Without the helper, the extension shows the user how to install it (hub setup card) and does nothing else.
+The extension talks over native messaging (`mor_helper`) to a helper the user installs from the GitHub repository (`Install Mor.cmd`: a Python environment, a small C# launcher built on the user's PC with Windows' own compiler, and the open-source wireproxy, checked against its published SHA-256; on Linux `Install Mor.sh` installs it as a Flatpak, io.github.overhypedcat.MorHelper, built from packaging/flatpak in the repository and attached to each GitHub release). Without the helper, the extension shows the user how to install it (hub setup card) and does nothing else.
 
 What each permission is for:
 - `nativeMessaging`: the helper (song recognition and lining up; the VPN tunnel; writing the logs and the reports the user saves).
@@ -93,4 +93,4 @@ What each permission is for:
 
 Data collection (`websiteContent`): short clips of the Twitch stream's sound are sent to Shazam to recognize songs (by the helper). Nothing else leaves the user's PC except to the services listed in the privacy policy.
 
-To test without Windows or the helper: install the extension, open Mor's toolbar button: the setup card appears. With the helper (Windows): run Install Mor.cmd from the repository, open any Twitch channel playing music, and Mor's text in the player controls shows it listening, then removing the song.
+To test without the helper: install the extension, open Mor's toolbar button: the setup card appears. With the helper: run Install Mor.cmd (Windows) or sh "Install Mor.sh" (Linux) from the repository, open any Twitch channel playing music, and Mor's text in the player controls shows it listening, then removing the song.
