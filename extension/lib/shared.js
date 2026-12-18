@@ -227,11 +227,6 @@ const Mor = (() => {
     return at < 0 ? String(path) : String(path).slice(at + 1);
   }
 
-  // The installer that sets up (or updates) Mor's helper on this system (runtime.getPlatformInfo's os).
-  function installer(os) {
-    return os === "linux" ? "Install Mor.sh" : "Install Mor.cmd";
-  }
-
   // Which Mor this is, as the hub says it at its foot.
   function versionLabel(version) {
     return version ? `Version ${version}` : "";
@@ -244,7 +239,7 @@ const Mor = (() => {
     return Boolean(filter && !filter.problem && FETCHING.includes(filter.step));
   }
 
-  // Whether the helper on this computer is older than the extension (Firefox updates the extension by itself; the helper
+  // Whether the helper on this PC is older than the extension (Firefox updates the extension by itself; the helper
   // comes with Mor's folder): '0.1.2' < '0.1.10'.
   function helperOutdated(helperVersion, extensionVersion) {
     if (!helperVersion || !extensionVersion) return false;
@@ -256,8 +251,7 @@ const Mor = (() => {
   }
 
   return { helperOutdated, isQuality, qualities, unlockedOnly, needsVpn, usherChannel, pageChannel, parseStatus, applyStatus,
-    toBase64, fromBase64, serverLabel, rowText, adsText, streamVideo, splitProblem, secondsLeft, fetching, versionLabel, reportPlace,
-    installer, SEP };
+    toBase64, fromBase64, serverLabel, rowText, adsText, streamVideo, splitProblem, secondsLeft, fetching, versionLabel, reportPlace, SEP };
 })();
 
 if (typeof module !== "undefined") module.exports = Mor;

@@ -7,10 +7,8 @@ goes through it. The Twitch login is the auth-token cookie Firefox already has, 
 each ask and never kept.
 """
 import re
-import shutil
 import socket
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
@@ -32,26 +30,9 @@ def configs():
     return sorted(configs_dir().glob("*.conf"))
 
 
-WIREPROXY = "wireproxy.exe" if sys.platform == "win32" else "wireproxy"
-# On Linux the tunnel runs under a small shell that holds a pipe from the helper: when the helper ends, however it
-# ends (Firefox closing it, a crash, kill -9), the pipe closes and the shell stops the tunnel. (Linux's own
-# PR_SET_PDEATHSIG follows the thread that started the child, and the helper starts it from worker threads.)
-WATCHED = 'exec 3<&0; "$0" -c "$1" </dev/null >/dev/null 2>&1 & c=$!; { read _ <&3; kill $c 2>/dev/null; } & wait $c'
-
-
 def wireproxy_path():
-    """The tunnel program: the one the installer put in Mor's folder, else one on PATH (the Flatpak's)."""
-    path = paths.local() / "bin" / WIREPROXY
-    if path.is_file():
-        return path
-    found = shutil.which(WIREPROXY)
-    return Path(found) if found else None
-
-
-def tunnel_command(wireproxy, cfg):
-    if sys.platform == "win32":
-        return [str(wireproxy), "-c", str(cfg)]
-    return ["/bin/sh", "-c", WATCHED, str(wireproxy), str(cfg)]
+    path = paths.local() / "bin" / "wireproxy.exe"
+    return path if path.is_file() else None
 
 
 def looks_like_wireguard(text):
@@ -98,8 +79,7 @@ def wireproxy_config(conf, port):
 
 class Tunnel:
     """One wireproxy tunnel; the free Proton plan allows a single connection, so never more than one. It lives in
-    the helper's job (Windows) or under a shell watching the helper (Linux): when the helper goes (Firefox closed, the
-    extension off, a crash), so does the tunnel."""
+    the helper's job: when the helper goes (Firefox closed, the extension off), so does the tunnel."""
 
     def __init__(self):
         self.proc = None
@@ -125,9 +105,7 @@ class Tunnel:
         run.mkdir(parents=True, exist_ok=True)
         cfg = run / "wireproxy.conf"
         cfg.write_text(wireproxy_config(conf, port), encoding="utf-8")
-        windows = sys.platform == "win32"
-        self.proc = subprocess.Popen(tunnel_command(wireproxy, cfg),
-                                     stdin=subprocess.DEVNULL if windows else subprocess.PIPE,
+        self.proc = subprocess.Popen([str(wireproxy), "-c", str(cfg)], stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
         winjob.adopt(self.proc)
         deadline = time.monotonic() + TUNNEL_START_TIMEOUT
@@ -146,12 +124,6 @@ class Tunnel:
             self._stop()
 
     def _stop(self):
-        if self.proc and self.proc.stdin:
-            self.proc.stdin.close()  # (Linux: the shell stops the tunnel, then ends)
-            try:
-                self.proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                pass
         if self.proc and self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait()
