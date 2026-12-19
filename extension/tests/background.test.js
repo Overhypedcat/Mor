@@ -165,6 +165,149 @@ test("a stream with more through the VPN gets the tunnel's playlist, and its vid
   same({ ...state.tab.unlock }, { via: true, server: "wg-NL-FREE-1", extra: ["1440p60"] });
 });
 
+// The stream never waits for the VPN (user, 2026-12-19: up to 47 s black and paused): it starts on Twitch's own list
+// of qualities, and when the VPN offers more, Twitch's player starts again on them.
+const unlockAsks = (m) => m.natives.at(-1).sent.filter((x) => x.type === "unlock");
+const startAgainAsked = (port) => port.sent.filter((x) => x.type === "start-player-again").length;
+
+test("a stream starts at once on Twitch's own list while the VPN is asked; more found: the player starts again on it", async () => {
+  const m = load();
+  const port = m.tab(1, "someone");
+  m.usher(1, "someone");
+  assert.strictEqual(await finish(m.filters[0], MASTER_DIRECT), MASTER_DIRECT, "not held for the VPN");
+  assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).tab.unlock.checking, true);
+  assert.strictEqual(startAgainAsked(port), 0);
+  await answerUnlock(m, MASTER_TUNNEL);
+  await tick();
+  assert.strictEqual(startAgainAsked(port), 1);
+  port.onMessage.fire({ type: "player-started-again", ok: true, how: "setSrc" });
+  m.usher(1, "someone", "embed", "new"); // the player started again asks for its list of qualities
+  assert.strictEqual(await finish(m.filters[1], MASTER_DIRECT), MASTER_TUNNEL);
+  assert.strictEqual(unlockAsks(m).length, 1, "the VPN isn't asked again");
+  assert.strictEqual(m.route(1, "https://euc1.playlist.ttvnw.net/v1/playlist/x").type, "socks");
+  same(m.reloaded, []);
+  const state = await m.ask({ type: "hub-state", tabId: 1 });
+  same({ ...state.tab.unlock }, { via: true, server: "wg-NL-FREE-1", extra: ["1440p60"] });
+  const log = await m.ask({ type: "adblock-log" });
+  assert.ok(log.some((line) => /More qualities through the VPN \(wg-NL-FREE-1: 1440p60\)/.test(line)), log.join("\n"));
+  assert.strictEqual(vm.runInContext("unlockedReady.size", m.context), 0, "kept for that one start only");
+});
+
+test("a player that can't be started again: the tab reloads, and its new page gets the unlocked list at once", async () => {
+  const m = load();
+  const port = m.tab(1, "someone");
+  m.usher(1, "someone");
+  await finish(m.filters[0], MASTER_DIRECT);
+  await answerUnlock(m, MASTER_TUNNEL);
+  await tick();
+  port.onMessage.fire({ type: "player-started-again", ok: false, why: "Twitch's page isn't built the way Mor knows" });
+  await tick();
+  same(m.reloaded, [1]);
+  m.browser.webRequest.onBeforeRequest.listeners[1]({ tabId: 1, url: "https://www.twitch.tv/someone", type: "main_frame" });
+  m.usher(1, "someone");
+  assert.strictEqual(await finish(m.filters[1], MASTER_DIRECT), MASTER_TUNNEL);
+  assert.strictEqual(unlockAsks(m).length, 1);
+  const log = await m.ask({ type: "adblock-log" });
+  assert.ok(log.some((line) => /couldn't be started again on them \(Twitch's page isn't built/.test(line)), log.join("\n"));
+});
+
+test("a tab that doesn't answer the start again is reloaded too", async () => {
+  const m = load();
+  m.tab(1, "someone");
+  m.usher(1, "someone");
+  await finish(m.filters[0], MASTER_DIRECT);
+  await answerUnlock(m, MASTER_TUNNEL);
+  await tick();
+  same(m.reloaded, []);
+  m.laterAfter(3000);
+  await tick();
+  same(m.reloaded, [1]);
+});
+
+test("nothing more through the VPN after the start: the player isn't started again", async () => {
+  const m = load();
+  const port = m.tab(1, "someone");
+  m.usher(1, "someone");
+  await finish(m.filters[0], MASTER_DIRECT);
+  await answerUnlock(m, MASTER_DIRECT);
+  await tick();
+  assert.strictEqual(startAgainAsked(port), 0);
+  assert.strictEqual(m.route(1, "https://euc1.playlist.ttvnw.net/v1/playlist/x").type, "direct");
+  assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).tab.unlock.nothingLocked, true);
+});
+
+test("a tab gone to another channel before the VPN answered isn't started again, nor put on the tunnel", async () => {
+  const m = load();
+  const port = m.tab(1, "someone");
+  m.usher(1, "someone");
+  await finish(m.filters[0], MASTER_DIRECT);
+  m.browser.tabs.onUpdated.fire(1, { url: "https://www.twitch.tv/other" });
+  port.onMessage.fire({ type: "page", channel: "other", hevc: true }); // (the page says so too)
+  await answerUnlock(m, MASTER_TUNNEL);
+  await tick();
+  assert.strictEqual(startAgainAsked(port), 0);
+  assert.strictEqual((await m.ask({ type: "hub-state", tabId: 1 })).tab.unlock, null, "the hub says nothing of the old channel's answer");
+  assert.strictEqual(m.route(1, "https://euc1.playlist.ttvnw.net/v1/playlist/x").type, "direct");
+});
+
+test("a small player of another channel asking meanwhile doesn't stop the main stream's switch, nor get held", async () => {
+  const m = load();
+  const port = m.tab(1, "someone");
+  m.usher(1, "someone");
+  await finish(m.filters[0], MASTER_DIRECT);
+  m.usher(1, "other"); // (a second player in the tab: it waits for the VPN, as before)
+  await answerUnlock(m, MASTER_TUNNEL); // the main stream's answer
+  await tick();
+  assert.strictEqual(startAgainAsked(port), 1);
+});
+
+test("the page reloaded while the VPN was asked: only the newest start switches, once", async () => {
+  const m = load();
+  const port = m.tab(1, "someone");
+  m.usher(1, "someone");
+  await finish(m.filters[0], MASTER_DIRECT);
+  m.browser.webRequest.onBeforeRequest.listeners[1]({ tabId: 1, url: "https://www.twitch.tv/someone", type: "main_frame" });
+  m.usher(1, "someone");
+  await finish(m.filters[1], MASTER_DIRECT);
+  const asks = unlockAsks(m);
+  m.helperSays({ type: "unlock", id: asks[0].id, master: MASTER_TUNNEL, port: 5555, server: "wg-NL-FREE-1", error: null });
+  await tick();
+  assert.strictEqual(startAgainAsked(port), 0, "the old page's answer doesn't switch the new page's player");
+  m.helperSays({ type: "unlock", id: asks[1].id, master: MASTER_TUNNEL, port: 5555, server: "wg-NL-FREE-1", error: null });
+  await tick();
+  assert.strictEqual(startAgainAsked(port), 1);
+  assert.strictEqual(m.route(1, "https://euc1.playlist.ttvnw.net/v1/playlist/x").type, "socks");
+});
+
+test("a channel opened inside Twitch's page starts at once even before Mor's page script has said so", async () => {
+  const m = load();
+  m.tab(1, "someone");
+  m.browser.tabs.onUpdated.fire(1, { url: "https://www.twitch.tv/other" }); // (the page says it within 500 ms)
+  m.usher(1, "other");
+  assert.strictEqual(await finish(m.filters[0], MASTER_DIRECT), MASTER_DIRECT, "not held for the VPN");
+});
+
+test("a player embedded in another site (no channel page) still waits for the VPN and gets its list", async () => {
+  const m = load();
+  m.tab(1, null);
+  m.usher(1, "someone");
+  await answerUnlock(m, MASTER_TUNNEL);
+  assert.strictEqual(await finish(m.filters[0], MASTER_DIRECT), MASTER_TUNNEL);
+});
+
+test("more found during an ad break: the player starts again at once, its feeds to be asked again through the VPN", async () => {
+  const m = load();
+  const port = m.tab(1, "someone");
+  m.usher(1, "someone");
+  await finish(m.filters[0], MASTER_DIRECT);
+  vm.runInContext("var routed = []; blockers.set(1, { inBreak: () => true, routeChanged: (c) => routed.push(c), "
+    + "process: async () => {}, report() {} });", m.context);
+  await answerUnlock(m, MASTER_TUNNEL);
+  await tick();
+  assert.strictEqual(startAgainAsked(port), 1, "not held for the break's end");
+  assert.strictEqual(vm.runInContext("routed.join()", m.context), "someone");
+});
+
 test("nothing more through the VPN: Twitch's own playlist, nothing tunneled, the tunnel let go", async () => {
   const m = load();
   m.tab(1, "someone");

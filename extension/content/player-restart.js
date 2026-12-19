@@ -1,5 +1,6 @@
 // Twitch's player in the page, as its own controls work it: paused and played again at once after an ad break (its
-// sound starts anew with the picture: vaft's PauseResumePlayer), or played (a stream it left paused as it loaded).
+// sound starts anew with the picture: vaft's PauseResumePlayer), played (a stream it left paused as it loaded), or
+// started again (the 1440p unlock's qualities, found after the stream had started on Twitch's own).
 // Found as 7TV and vaft find it: the React component that has setSrc for the media player of the video watched.
 const MorPlayerRestart = (() => {
   const MOST_NODES = 300000; // (Twitch's page is a few thousand components: past this something is wrong)
@@ -102,7 +103,22 @@ const MorPlayerRestart = (() => {
     }
   }
 
-  return { pausePlay, play, findAll, reactRoot, videoOf };
+  // Twitch's player started again on the same stream, as 7TV's "Restart player" button does (setSrc): it asks for
+  // the stream's list of qualities again, which is how a stream that started on Twitch's own qualities moves to the
+  // ones the 1440p unlock found. (A new session: not used at an ad break's end, where Twitch gave it an ad at once.)
+  // clone: the page's cloneInto, for the object handed to the page's function. -> {ok, how} or {ok: false, why}
+  function restart(video, page, clone = (object) => object) {
+    try {
+      const found = loaderOf(video, page);
+      if (!found.loader) return { ok: false, why: found.why };
+      found.loader.setSrc(clone({ isNewMediaPlayerInstance: false }, page));
+      return { ok: true, how: found.only ? "setSrc, the page's only player" : "setSrc" };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  return { pausePlay, play, restart, findAll, reactRoot, videoOf };
 })();
 
 if (typeof module !== "undefined") module.exports = MorPlayerRestart;

@@ -365,6 +365,12 @@
       // at once: the user's logs, December 2026.)
       const done = MorPlayerRestart.pausePlay(own, page, Boolean(video && starter.stoppedItself(video)));
       tell({ type: "player-restart", ok: done.ok, why: done.why || null, how: done.how || null });
+    } else if (message.type === "start-player-again") { // the 1440p unlock's qualities, found after the stream started
+      const page = window.wrappedJSObject || window;
+      const video = watchedVideo();
+      const done = MorPlayerRestart.restart(video && (video.wrappedJSObject || video), page,
+        typeof cloneInto === "function" ? cloneInto : undefined);
+      tell({ type: "player-started-again", ok: done.ok, why: done.why || null, how: done.how || null });
     }
   });
 

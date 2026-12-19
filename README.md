@@ -201,8 +201,10 @@ page can't connect) run by your own user. The extension uses it only when Firefo
 1. When a live stream starts, the helper asks Twitch for the stream's playlist through a WireGuard tunnel to the VPN
    server you added. The tunnel is `wireproxy`, an open-source WireGuard client that offers a local SOCKS proxy and
    never changes your PC's network settings (no system VPN, no admin rights).
-2. If that playlist offers more qualities than your normal connection gets, the extension swaps it into Twitch's
-   player and sends only that tab's Twitch video requests through the tunnel.
+2. The stream starts at once on the qualities your normal connection gets; the VPN's answer can take from a few
+   seconds to half a minute. If its playlist offers more, the extension starts Twitch's player again on it (a moment
+   of black, also in an ad break) and sends only that tab's Twitch video requests through the tunnel. When the VPN
+   answers before Twitch does, the stream starts on it straight away.
 3. The tunnel stops a minute after you leave the stream (so the next channel's stream finds it up), or when you
    close Firefox. A channel the VPN offers nothing more on is played directly without asking again for a few
    minutes; previews (the front page, the players that play on hover) are never asked for.

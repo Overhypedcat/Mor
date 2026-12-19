@@ -159,7 +159,9 @@ function load() {
   vm.runInContext("var pausePlayed = []; var played = []; var MorPlayerRestart = { "
     + "pausePlay: (video, page, stoppedItself) => { pausePlayed.push(video); video && (video.stoppedItselfSaid = stoppedItself); "
     + "return video ? { ok: true, how: 'pause/play' } : { ok: false, why: 'no stream is playing on the page' }; }, "
-    + "play: (video, page) => { played.push(video); return { ok: true, how: \"Twitch's player\" }; } };", sandbox);
+    + "play: (video, page) => { played.push(video); return { ok: true, how: \"Twitch's player\" }; }, "
+    + "restart: (video, page) => { restarted.push(video); return video ? { ok: true, how: 'setSrc' } "
+    + ": { ok: false, why: 'no stream is playing on the page' }; } }; var restarted = [];", sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../content/twitch.js"), "utf8"), sandbox);
   const video = (id, size = 1000) => {
     // Twitch's player around it, its controls, their right group; header: Twitch's own header over the player;
@@ -198,6 +200,7 @@ function load() {
     problems: () => sent.filter((m) => m.type === "audio").map((m) => m.problem),
     deviceChange: async () => { for (const fn of pageListeners["device:devicechange"] || []) fn({}); await settle(); },
     pausePlayed: () => sandbox.pausePlayed,
+    restarted: () => sandbox.restarted,
     played: () => sandbox.played,
     autoplay: () => intervals[3](), // (the check for a stream left paused at its start)
     // the hub setting the Ear condom
@@ -460,6 +463,15 @@ test("a break's end pauses and plays the stream being watched (no restart: a new
   assert.strictEqual(t.pausePlayed()[0].stoppedItselfSaid, false, "playing: not a player that stopped itself");
   assert.deepStrictEqual(JSON.parse(JSON.stringify(t.sent.filter((m) => m.type === "player-restart"))),
     [{ type: "player-restart", ok: true, why: null, how: "pause/play" }]);
+});
+
+test("the unlock's qualities found after the start: the stream being watched is started again, and answered", async () => {
+  const t = load();
+  t.videos.push(t.video("preview", 300), t.video("main", 1000));
+  await t.say({ type: "start-player-again" });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.restarted().map((v) => v.id))), ["main"]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.sent.filter((m) => m.type === "player-started-again"))),
+    [{ type: "player-started-again", ok: true, why: null, how: "setSrc" }]);
 });
 
 test("the filter's removal goes to the background with the tab's session", async () => {

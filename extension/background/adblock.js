@@ -328,6 +328,7 @@ const MorAdblock = (() => {
       this.backups = new Map(); // backup type -> {variants, at}: its list of qualities
       this.asking = new Map(); // backup type -> the ask for its list on its way
       this.failedAt = new Map(); // backup type -> when its list last couldn't be had
+      this.route = 0; // counts the tab's way to Twitch changing (onto the VPN): lists asked the old way are dropped
       this.firstPoll = null; // when the stream's playlist was first polled outside a break
       this.inAd = false;
       this.breakFeed = null; // the backup type played in this break: it stays until the break is over
@@ -544,6 +545,23 @@ const MorAdblock = (() => {
       this.changed();
     }
 
+    // The tab's stream of this channel now goes through the VPN (the 1440p unlock's switch after the start): its other
+    // feeds, asked directly so far, have neither its qualities nor its codec (HEVC), so they're asked again, through
+    // the tunnel, at the next poll outside a break.
+    routeChanged(channel) {
+      for (const stream of new Set(this.streams.values())) {
+        if (stream.channel !== channel) continue;
+        stream.route += 1;
+        // (the feed a break plays on stays for that break (its addresses work from any route), stale: it's asked
+        // again, through the tunnel, at the first poll after the break)
+        const playing = stream.inAd && stream.breakFeed ? stream.backups.get(stream.breakFeed) : null;
+        stream.backups.clear();
+        if (playing) stream.backups.set(stream.breakFeed, { ...playing, at: Number.NEGATIVE_INFINITY });
+        stream.failedAt.clear();
+        stream.asking.clear();
+      }
+    }
+
     // The stream's other feeds asked for outside a break: once it has played PREWARM_DELAY_MS, and again when a
     // list is LIST_REFRESH_MS old (the old one kept until then) or LIST_RETRY_MS after it couldn't be had.
     keepLists(stream, now) {
@@ -556,6 +574,7 @@ const MorAdblock = (() => {
         const failed = stream.failedAt.get(type);
         if (stream.asking.has(type) || (failed != null && now - failed < LIST_RETRY_MS)) continue;
         this.backupList(stream, type).catch((error) => {
+          if (error.moved) return; // (asked again through the tunnel at the next poll: no failure)
           stream.failedAt.set(type, this.clock());
           this.log(`The ${type} feed of ${stream.channel} couldn't be had: ${error.message}`);
         });
@@ -735,6 +754,7 @@ const MorAdblock = (() => {
     // stays until the new one is had).
     backupList(stream, type) {
       if (stream.asking.has(type)) return stream.asking.get(type);
+      const route = stream.route;
       const ask = (async () => {
         const token = await this.fetchToken(stream.channel, type);
         if (!token) throw new Error("no access token");
@@ -743,12 +763,13 @@ const MorAdblock = (() => {
         const variants = H.parseMaster(response.body);
         if (variants.length === 0) throw new Error("no qualities in its list");
         const list = { variants, at: this.clock() };
+        if (stream.route !== route) throw Object.assign(new Error("asked before the stream moved onto the VPN"), { moved: true });
         stream.backups.set(type, list);
         stream.failedAt.delete(type);
         return list;
       })();
       stream.asking.set(type, ask);
-      const done = () => stream.asking.delete(type);
+      const done = () => { if (stream.asking.get(type) === ask) stream.asking.delete(type); };
       ask.then(done, done);
       return ask;
     }

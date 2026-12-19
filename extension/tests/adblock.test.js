@@ -630,3 +630,44 @@ test("the break is over once the newest segment is the stream's own, though the 
   assert.ok(t.blocker.isBlank("https://ads.example/own/103.ts"), "the ad's segments left in the window still answered empty");
   assert.ok(out.includes("https://edge.example/own/104.ts"));
 });
+
+test("the stream moved onto the VPN (the unlock's switch): its feeds asked directly are dropped and asked again", async () => {
+  const t = bed();
+  await t.warm();
+  const before = t.tokens().length;
+  assert.ok(before > 0);
+  t.blocker.routeChanged("somechannel");
+  assert.strictEqual(t.blocker.snapshot().streams[0].backups.length, 0, "the direct lists are gone");
+  await t.poll(media("own", 94, "llll"));
+  await t.advance(0);
+  assert.ok(t.tokens().length > before, "asked again at the next poll outside a break");
+  t.blocker.routeChanged("other"); // (another channel's switch leaves this stream's lists alone)
+  assert.ok(t.blocker.snapshot().streams[0].backups.length > 0);
+});
+
+test("a feed's list asked before the stream moved onto the VPN isn't kept when its answer comes after", async () => {
+  const t = bed();
+  await t.load();
+  await t.poll(media("own", 90, "llll"));
+  await t.advance(PREWARM_DELAY_MS);
+  const asking = t.poll(media("own", 92, "llll")); // (the asks go out, their answers not yet in)
+  t.blocker.routeChanged("somechannel");
+  await asking;
+  await t.advance(0);
+  assert.strictEqual(t.blocker.snapshot().streams[0].backups.length, 0);
+  const before = t.tokens().length;
+  await t.poll(media("own", 94, "llll")); // (no failure counted: asked again through the tunnel at once)
+  await t.advance(0);
+  assert.ok(t.tokens().length > before);
+});
+
+test("the stream moved onto the VPN in a break played on a feed: the break stays on that feed", async () => {
+  const t = bed({ feeds: { [SITE]: liveFeed(SITE) } });
+  await t.warm();
+  await t.poll(media("own", 100, "laa", { podAt: 101 }));
+  const feed = t.blocker.snapshot().streams[0].servedType;
+  assert.ok(feed, "the break is on a feed");
+  t.blocker.routeChanged("somechannel");
+  await t.poll(media("own", 101, "aaa", { podAt: 101 }));
+  assert.strictEqual(t.blocker.snapshot().streams[0].servedType, feed, "still on it, not held");
+});

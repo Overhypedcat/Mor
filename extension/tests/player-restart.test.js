@@ -118,3 +118,17 @@ test("play: Twitch's player of the video being watched is told to play, as its o
   player.play = () => { throw new TypeError("gone"); };
   same(MorPlayerRestart.play(watched, p.window), { ok: false, why: "TypeError: gone" });
 });
+
+test("restart: Twitch's player of the video being watched loads its stream again (setSrc), the corner's is left", () => {
+  const watched = { id: "main" };
+  const p = page([["corner", { id: "mini" }], ["main", watched]]);
+  const cloned = [];
+  same(MorPlayerRestart.restart(watched, p.window, (object, into) => { cloned.push(into); return object; }),
+    { ok: true, how: "setSrc" });
+  same(p.calls, [["main", { isNewMediaPlayerInstance: false }]]);
+  assert.strictEqual(cloned[0], p.window, "the options are handed into the page's own world");
+  assert.match(MorPlayerRestart.restart(null, p.window).why, /no stream is playing/);
+  const loader = p.window.document.querySelector("#root")["__reactContainer$abc"].child.sibling.sibling.stateNode;
+  loader.setSrc = () => { throw new TypeError("gone"); };
+  same(MorPlayerRestart.restart(watched, p.window), { ok: false, why: "TypeError: gone" });
+});

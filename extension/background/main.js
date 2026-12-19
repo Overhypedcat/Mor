@@ -12,7 +12,9 @@ const TUNNEL_KEPT_MS = 60000; // the tunnel stays up this long after the last ta
 // stream finds it up: no new connection to wait for)
 const NOTHING_LOCKED_MS = 5 * 60000; // a channel the VPN offered nothing more on isn't asked again for this long
 const UNLOCK_FAILED_MS = 60000; // ...nor one whose ask failed (the stream starts at once meanwhile)
-const UNLOCK_WAIT_MS = 45000; // the longest a stream's start waits for the VPN's answer (servers are tried in turn)
+const UNLOCK_WAIT_MS = 45000; // the longest the VPN's answer is waited for (servers are tried in turn)
+const UNLOCKED_KEPT_MS = 5 * 60000; // an unlocked list of qualities waits this long for the player started again on it
+const SWITCH_ANSWER_MS = 3000; // the tab's answer to "start Twitch's player again on it", before the tab is reloaded
 const SLOW_KEPT_MS = 10 * 60000; // a VPN server the stream kept running out of video through isn't used for this long
 // (a free server's speed changes with how busy it is: measured 2026-12-14, one his stream froze on was fast an hour on)
 const TUNNEL_HOSTS = ["*://*.ttvnw.net/*", "*://*.live-video.net/*"];
@@ -75,6 +77,13 @@ let fakeAdSegments = 0; // for trying it out: this many of each playlist's newes
 const decided = new Map();
 const decidedAs = new Map(); // tabId -> {type, sig, at}: the decided ask's token (its player type and signature)
 const pageTokens = new Map(); // tabId -> when the page last asked Twitch for its own stream token (token-type.js)
+// tabId -> {channel, master, until}: an unlocked list of qualities the VPN found after the stream had started on
+// Twitch's own (a stream never waits for the VPN, user 2026-12-19: it waited up to 47 s, black and paused): the
+// player started again (or the tab reloaded) gets it at its next ask, without asking the VPN again.
+const unlockedReady = new Map();
+const switchWaiters = new Map(); // tabId -> the answer to the tab's "start Twitch's player again" being waited for
+const switchSeq = new Map(); // tabId -> the number of its latest stream started ahead of the VPN (only that one switches)
+const addressChannel = new Map(); // tabId -> the channel its address shows (Firefox says it at once; the page later)
 
 // settings
 
@@ -465,6 +474,11 @@ function onTabMessage(tabId, tab, message) {
       restartAnswered(tabId, Boolean(message.ok), message.why || "no reason given", message.how);
       break;
     }
+    case "player-started-again": { // the answer to switchWhenUnlocked's "start-player-again"
+      const waiter = switchWaiters.get(tabId);
+      if (waiter) waiter({ ok: Boolean(message.ok), why: message.why || "no reason given", how: message.how || null });
+      break;
+    }
     case "snapshot": {
       const resolve = pageWaiters.get(message.id);
       pageWaiters.delete(message.id);
@@ -521,7 +535,10 @@ function retryFilter(tab) {
 
 // The tab went to another channel, or off Twitch: its stream no longer goes through the tunnel.
 browser.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.url) addressChannel.set(tabId, Mor.pageChannel(change.url));
   if (change.url && Mor.pageChannel(change.url) !== decided.get(tabId)) decided.delete(tabId);
+  const kept = unlockedReady.get(tabId);
+  if (kept && change.url && Mor.pageChannel(change.url) !== kept.channel) unlockedReady.delete(tabId);
   const entry = vpnTabs.get(tabId);
   if (entry && change.url && Mor.pageChannel(change.url) !== entry.channel) leaveTunnel(tabId);
 }, { properties: ["url"] });
@@ -533,6 +550,9 @@ browser.tabs.onRemoved.addListener((tabId) => {
   decided.delete(tabId);
   decidedAs.delete(tabId);
   pageTokens.delete(tabId);
+  unlockedReady.delete(tabId);
+  switchSeq.delete(tabId);
+  addressChannel.delete(tabId);
   blockers.delete(tabId);
   gqlHeaders.delete(tabId);
   recentPlaylists.delete(tabId);
@@ -601,8 +621,13 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
   const startsOver = vpnTabs.has(details.tabId) && vpnTabs.get(details.tabId).channel === channel && Boolean(before)
     && before.type === playerType
     && ((sig !== null && sig === before.sig) || (pageTokens.get(details.tabId) || 0) > before.at);
-  const unlock = Boolean(channel) && settings.unlock && !MorAdblock.isPreview(details.url)
-    && (decided.get(details.tabId) !== channel || startsOver);
+  // (the unlocked list of qualities found after the stream started: this is the player started again for it)
+  const kept = unlockedReady.get(details.tabId);
+  const ready = Boolean(channel) && settings.unlock && !MorAdblock.isPreview(details.url) && kept
+    && kept.channel === channel && Date.now() < kept.until ? kept : null;
+  if (ready) unlockedReady.delete(details.tabId);
+  const unlock = Boolean(ready) || (Boolean(channel) && settings.unlock && !MorAdblock.isPreview(details.url)
+    && (decided.get(details.tabId) !== channel || startsOver));
   const ads = settings.adblock && MorAdblock.isMasterPlaylist(details.url);
   if (!unlock && !ads) return {};
   if (unlock) {
@@ -611,7 +636,14 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
   }
   const filter = browser.webRequest.filterResponseData(details.requestId);
   const parts = [];
-  const answer = unlock ? decideUnlock(details, channel, startsOver) : null;
+  const answer = ready ? readyAnswer(details.tabId, ready) : unlock ? decideUnlock(details, channel, startsOver) : null;
+  // (the stream starts on Twitch's own list unless the VPN has answered by the time Twitch has, or the player is
+  // starting over on a stream that plays unlocked (going back to 1080p would mean starting it again twice), or it
+  // isn't the channel page's own player (one embedded in another site, a small one of another channel: Mor can't
+  // start those again, so they wait for the VPN as before))
+  const later = Boolean(answer) && !ready && !startsOver && onPage(details.tabId, channel);
+  const seq = later ? (switchSeq.get(details.tabId) || 0) + 1 : 0;
+  if (later) switchSeq.set(details.tabId, seq);
   // (the tab's blocker as it is now: the unlock's answer can take long, and the tab may close, load another page or
   // have its ad blocker switched off meanwhile; what's read then goes to a blocker nothing uses any more)
   const blocker = ads ? blockerFor(details.tabId) : null;
@@ -620,12 +652,17 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
   filter.onstop = async () => {
     const direct = new TextDecoder().decode(join(parts));
     let master = null;
-    if (answer) {
+    // (an answer that has just come in is taken: a turn of the event loop lets it settle)
+    if (later && !answer.settled()) await Promise.race([answer.asked, new Promise((r) => setTimeout(r, 0))]).catch(() => {});
+    const waitForIt = answer && !(later && !answer.settled());
+    if (waitForIt) {
       try {
         master = await answer(direct);
       } catch (error) {
         noteUnlock(details.tabId, { via: false, error: `Unlock error | The 1440p unlock ran into an error: ${error.message}` });
       }
+    } else if (answer) {
+      switchWhenUnlocked(details.tabId, channel, answer, direct, seq);
     }
     if (blocker && isPlaylist(master || direct)) {
       try {
@@ -645,6 +682,7 @@ browser.webRequest.onBeforeRequest.addListener((details) => {
 
 // A page loading in the tab is a new player: its stream is decided afresh.
 browser.webRequest.onBeforeRequest.addListener((details) => {
+  if (details.url) addressChannel.set(details.tabId, Mor.pageChannel(details.url));
   decided.delete(details.tabId);
   decidedAs.delete(details.tabId);
   pageTokens.delete(details.tabId);
@@ -693,11 +731,11 @@ function decideUnlock(details, channel, startsOver = false) {
   const memo = startsOver ? null : unlockMemo.get(channel);
   if (memo && Date.now() < memo.until) {
     // (answered a little while ago: the stream starts at once, as it did then)
-    return async () => {
+    return settledWith(async () => {
       leave();
       noteUnlock(tabId, memo.unlock);
       return null;
-    };
+    }, Promise.resolve(), () => true);
   }
   unlockMemo.delete(channel);
   const asked = (async () => {
@@ -711,7 +749,9 @@ function decideUnlock(details, channel, startsOver = false) {
     return helper.ask({ type: "unlock", channel, token, inUse: [...vpnTabs].some(([id, entry]) => id !== tabId || entry.channel !== channel),
       adblock: settings.adblock, avoid: slowList() }, UNLOCK_WAIT_MS);
   })();
-  return async (direct) => {
+  let settled = false;
+  asked.then(() => { settled = true; }, () => { settled = true; });
+  return settledWith(async (direct) => {
     const reply = await asked;
     const directQualities = Mor.qualities(direct);
     if (!reply.master) {
@@ -742,7 +782,108 @@ function decideUnlock(details, channel, startsOver = false) {
     joinTunnel(tabId, { channel, port: reply.port, server: reply.server, extra });
     noteUnlock(tabId, { via: true, server: reply.server, extra });
     return reply.master;
-  };
+  }, asked, () => settled);
+}
+
+// decideUnlock's answer: decide(direct) -> the list of qualities to play instead of Twitch's own, or null; with
+// decide.asked (the VPN's ask, done) and decide.settled() (whether it is done already).
+function settledWith(decide, asked, settled) {
+  decide.asked = asked;
+  decide.settled = settled;
+  return decide;
+}
+
+// The answer for a player started again on the unlocked list of qualities kept for it (switchWhenUnlocked).
+function readyAnswer(tabId, ready) {
+  return settledWith(async () => {
+    const own = vpnTabs.get(tabId);
+    if (own && own.channel === ready.channel) noteUnlock(tabId, { via: true, server: own.server, extra: own.extra });
+    return ready.master;
+  }, Promise.resolve(), () => true);
+}
+
+// Whether this channel's page is open in the tab: as its address says it (at once, also for a channel opened inside
+// Twitch's page) or as Mor's page script there said it. (Not a player embedded in another site.)
+function onPage(tabId, channel) {
+  const tab = tabs.get(tabId);
+  return addressChannel.get(tabId) === channel || Boolean(tab && tab.channel === channel);
+}
+
+// Whether the tab is on this channel's page still (not another channel, not off Twitch, not closed).
+async function stillOn(tabId, channel) {
+  try {
+    const tab = await browser.tabs.get(tabId);
+    return Boolean(tab) && (tab.url === undefined || Mor.pageChannel(tab.url) === channel);
+  } catch (error) {
+    return false;
+  }
+}
+
+// A stream that started on Twitch's own list of qualities while the VPN was still being asked: when the VPN offers
+// more, Twitch's player starts again on it at once (content/player-restart.js), in an ad break too; a tab whose player
+// can't be started again that way is reloaded. Either way its next ask gets the kept list at once (unlockedReady).
+async function switchWhenUnlocked(tabId, channel, decide, direct, seq) {
+  try {
+    await decide.asked;
+  } catch (error) { /* decide says it */ }
+  // (the tab's page is still this channel's, its stream not started again meanwhile (a reload asks anew), the unlock on)
+  const current = () => switchSeq.get(tabId) === seq && settings.unlock && onPage(tabId, channel);
+  const before = tabs.has(tabId) ? tabs.get(tabId).unlock : null; // (what the hub says of what plays now)
+  const joined = vpnTabs.has(tabId); // (on the tunnel already: a newer answer's doing, left as it is)
+  let master = null;
+  try {
+    master = await decide(direct);
+  } catch (error) {
+    if (current()) noteUnlock(tabId, { via: false, error: `Unlock error | The 1440p unlock ran into an error: ${error.message}` });
+    return;
+  }
+  if (!current() || !(await stillOn(tabId, channel))) {
+    // (gone elsewhere, or a newer start of the stream decides: this answer leaves the tab and the hub as they were)
+    const own = vpnTabs.get(tabId);
+    if (!joined && own && own.channel === channel) leaveTunnel(tabId);
+    if (tabs.has(tabId)) noteUnlock(tabId, before);
+    return;
+  }
+  const own = vpnTabs.get(tabId);
+  if (!master || !own || own.channel !== channel) return; // (nothing more through the VPN)
+  unlockedReady.set(tabId, { channel, master, until: Date.now() + UNLOCKED_KEPT_MS });
+  noteAds(tabId, `More qualities through the VPN (${own.server}: ${own.extra.join(", ")}): Twitch's player starts again on them`);
+  // (at once, also in an ad break (user, 2026-12-19): waiting for its end and starting again then would likely bring
+  // the new session's own ad right after it (a restart after a break got one ~1 s later, his logs, 2026-12-10))
+  // (its feeds, asked directly so far, asked again through the tunnel)
+  const tabBlocker = blockers.get(tabId);
+  if (tabBlocker && tabBlocker.routeChanged) tabBlocker.routeChanged(channel);
+  const answered = await startPlayerAgain(tabId);
+  const kept = unlockedReady.get(tabId);
+  if (!kept || kept.master !== master) return; // (the player asked: done)
+  if (!answered.ok) {
+    noteAds(tabId, `Twitch's player couldn't be started again on them (${answered.why}): the tab is reloaded`);
+    browser.tabs.reload(tabId).catch(() => { /* the tab has closed */ });
+  }
+}
+
+// Asks the tab to start Twitch's player again (setSrc) -> {ok, how} or {ok: false, why}.
+function startPlayerAgain(tabId) {
+  const tab = tabs.get(tabId);
+  if (!tab || !tab.port) return Promise.resolve({ ok: false, why: "Mor's page script isn't running in the tab" });
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      switchWaiters.delete(tabId);
+      resolve({ ok: false, why: "the Twitch tab didn't answer" });
+    }, SWITCH_ANSWER_MS);
+    const before = switchWaiters.get(tabId);
+    if (before) before({ ok: false, why: "asked again" });
+    switchWaiters.set(tabId, (answer) => {
+      clearTimeout(timer);
+      switchWaiters.delete(tabId);
+      resolve(answer);
+    });
+    try {
+      tab.port.postMessage({ type: "start-player-again" });
+    } catch (error) {
+      switchWaiters.get(tabId)({ ok: false, why: "the Twitch tab didn't answer" });
+    }
+  });
 }
 
 // The servers found too slow lately (their time out gone by).
@@ -1356,6 +1497,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
     case "toggle-unlock":
       settings.unlock = !settings.unlock;
       unlockMemo.clear();
+      unlockedReady.clear();
       return saveSettings().then(() => {
         // like a quality pick: the stream starts again, through the tunnel or past it
         if (settings.unlock) reloadChannelTabs((tabId) => tabId === hubTabId(message.tabId));
