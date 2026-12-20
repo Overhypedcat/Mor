@@ -37,8 +37,16 @@ if [ -z "$BUNDLE" ]; then
   fetch "$RELEASE/Mor-helper.flatpak" "$BUNDLE" || { rm -f "$BUNDLE";
     fail "Mor $VERSION's helper couldn't be downloaded from GitHub ($RELEASE)"; }
 fi
+if flatpak info --system "$APP" >/dev/null 2>&1; then
+  # (a copy for all users, as opening the .flatpak file in GNOME Software or Discover installs it: Mor keeps its
+  # helper in your account, so that copy goes; Flatpak asks for an administrator's password to remove it)
+  echo "Removing the helper installed for all users (Flatpak may ask for your password)"
+  flatpak kill "$APP" >/dev/null 2>&1
+  timeout 300 flatpak uninstall --system -y "$APP" >/dev/null 2>&1 ||
+    echo "It stays (not removed); Mor uses the one installed now. To remove it: flatpak uninstall --system $APP"
+fi
 UPDATING=""
-if flatpak info "$APP" >/dev/null 2>&1; then
+if flatpak info --user "$APP" >/dev/null 2>&1; then
   UPDATING=" (the old helper was already removed for the update: run this again once the cause is fixed)"
   # (an update: Flatpak won't install a bundle over an installed one, even with --reinstall, so the old one goes
   # first; its data in ~/.var/app, VPN servers included, stays)

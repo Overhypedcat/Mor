@@ -13,8 +13,13 @@ if [ -f "$UNIT" ]; then
 fi
 flatpak kill "$APP" 2>/dev/null
 flatpak uninstall --user -y --noninteractive --delete-data "$APP" 2>/dev/null
+if flatpak info --system "$APP" >/dev/null 2>&1; then
+  echo "Removing the helper installed for all users (Flatpak may ask for your password)"
+  timeout 300 flatpak uninstall --system -y "$APP" >/dev/null 2>&1 ||
+    echo "The helper installed for all users stays; remove it with: flatpak uninstall --system $APP" >&2
+fi
 rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/Mor" "${XDG_CONFIG_HOME:-$HOME/.config}/Mor"
-if flatpak info "$APP" >/dev/null 2>&1; then
+if flatpak info --user "$APP" >/dev/null 2>&1; then
   echo "Couldn't remove the helper's Flatpak: close Firefox and run this again." >&2
   exit 1
 fi
