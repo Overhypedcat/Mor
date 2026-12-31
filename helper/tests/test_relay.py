@@ -712,6 +712,48 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(self.problems, ["Music filter error | The music filter ran into an error: KeyError: 'track'"])
         self.assertIsNone(self.tracker.playing)
 
+    def test_a_copy_too_long_is_skipped_for_the_next(self):
+        fetch = self.library.fetch
+
+        def long_wrong(video_id):
+            if video_id == "wrong":
+                raise songs.TooLong("YouTube's copy wrong is 602 min long, longer than 15 min")
+            return fetch(video_id)
+        self.library.fetch = long_wrong
+        self.hear(10, 9)
+        self.step(0)
+        self.assertIsNotNone(self.tracker.playing)
+        self.assertEqual(self.tracker.playing.video_id, "right")
+        self.assertEqual(self.problems, [])
+
+    def test_only_long_copies_leave_the_song_unremoved_without_retrying(self):
+        fetched = []
+
+        def too_long(video_id):
+            fetched.append(video_id)
+            raise songs.TooLong(f"YouTube's copy {video_id} is 602 min long, longer than 15 min")
+        self.library.fetch = too_long
+        self.hear(10, 9)
+        self.step(0)
+        self.assertIsNone(self.tracker.playing)
+        self.assertIn("k", self.tracker.unusable)
+        self.assertEqual(self.problems, ["Only long videos | YouTube has Artist - Song only in videos longer than "
+                                         "15 min: YouTube's copy right is 602 min long, longer than 15 min"])
+        tried = len(fetched)
+        self.step(relay.LISTEN_S)  # the same song still playing: no copy fetched again
+        self.assertEqual(len(fetched), tried)
+
+    def test_a_song_found_only_in_long_videos_says_so(self):
+        # (YouTube Music had nothing; YouTube's results were all long: put last by the search, refused at download)
+        self.library.ids = ["ten-hours"]
+
+        def refuse(video_id):
+            raise songs.TooLong(f"YouTube's copy {video_id} is 602 min long, longer than 15 min")
+        self.library.fetch = refuse
+        self.hear(10, 9)
+        self.step(0)
+        self.assertTrue(self.problems[-1].startswith("Only long videos | "), self.problems)
+
     def test_a_copy_that_cant_be_had_is_tried_again_later(self):
         def offline(video_id):
             raise songs.Problem("no connection")

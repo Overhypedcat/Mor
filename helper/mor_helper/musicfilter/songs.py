@@ -9,6 +9,7 @@ a Problem saying what happened, for the extension to show.
 import asyncio
 import io
 import json
+import logging
 import os
 import re
 import wave
@@ -28,7 +29,15 @@ SOURCES = ("YouTube Music", "YouTube")
 KEEP_BYTES = 1024 * 1024 * 1024  # the copies and their prints, all told (1 GB)
 INDEX_MAX = 2000  # songs remembered in the index (a few dozen bytes each), the latest kept
 PRINT = ".print.npy"  # a copy's print, beside it
+# the longest copy taken: a song, an extended mix or a long soundtrack piece. A copy is held in memory whole while
+# it's lined up and taken out (16-bit stereo at RATE: 15 min is about 170 MB), and a 10-hour upload in search results
+# once took the computer's memory and swap (2026-12-31); longer ones are skipped, before downloading when the search
+# gives their length, else while decoding
+MAX_S = 15 * 60
 ASK_S = 10  # one try at asking Shazam, at most this long: the filter asks again on its own a few seconds later
+
+
+log = logging.getLogger("mor.filter")
 
 
 class Problem(Exception):
@@ -63,6 +72,13 @@ _ADDRESS = re.compile(r"https?://\S+")
 _BARE_STATUS = re.compile(r"(?:answered\s+)?([45]\d\d)")  # a server's bare answer, nothing said with it
 STATUSES = {403: "refused (403)", 404: "not found (404)", 429: "too many requests right now (429), it eases off "
             "in a while", 500: "had an error (500)", 502: "is having trouble (502)", 503: "is down for a moment (503)"}
+
+
+class TooLong(Problem):
+    """A copy longer than MAX_S: never taken, whatever happens later (unlike a download that failed)."""
+
+    def __init__(self, message):
+        super().__init__(message, "Only long videos")
 
 
 def reason(error):
@@ -147,10 +163,25 @@ def search_url(song, source="YouTube Music"):
     return f"https://music.youtube.com/search?q={quote_plus(words)}#songs"
 
 
+def too_long(seconds, most=MAX_S):
+    """Whether a length YouTube gave (seconds; None or junk when it gave none) is past the longest copy taken."""
+    return isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > most
+
+
 def candidate_ids(entries, limit=CANDIDATES):
-    """The YouTube ids of the first songs in a YouTube Music search's flat results."""
-    ids = [e.get("id") for e in entries or () if isinstance(e, dict)]
-    return [i for i in ids if isinstance(i, str) and i][:limit]
+    """The YouTube ids of the first songs in a search's flat results; those YouTube says are longer than MAX_S go
+    last (logged), so one is reached only when no shorter copy does, and its download is refused then (TooLong:
+    the song is said to be only in long videos)."""
+    ids, long_ones = [], []
+    found = [e for e in entries or () if isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"]]
+    for entry in found[:limit]:
+        if too_long(entry.get("duration")):
+            log.info("YouTube copy %s tried last: %d min long, longer than %d min", entry["id"],
+                     entry["duration"] // 60, MAX_S // 60)
+            long_ones.append(entry["id"])
+        else:
+            ids.append(entry["id"])
+    return ids + long_ones
 
 
 class Library:
@@ -257,13 +288,23 @@ class Library:
             raise Problem("Downloading from YouTube needs Node.js or Deno installed", "Node.js missing")
         self.root.mkdir(parents=True, exist_ok=True)
         log = _Quiet()
+        lengths = []  # what YouTube says the video's length is, when it says
+
+        def length_check(info, *, incomplete=False):
+            """yt-dlp's match_filter: a reason not to download (a video longer than MAX_S), else None."""
+            lengths.append(info.get("duration"))
+            return "too long" if too_long(info.get("duration")) else None
         options = {"quiet": True, "logger": log, "format": "bestaudio", "noprogress": True,
-                   "outtmpl": str(self.root / "%(id)s.%(ext)s"), "js_runtimes": runtimes}
+                   "outtmpl": str(self.root / "%(id)s.%(ext)s"), "js_runtimes": runtimes,
+                   "match_filter": length_check}
         try:
             with yt_dlp.YoutubeDL(options) as ydl:
                 ydl.download([f"https://www.youtube.com/watch?v={video_id}"])  # YouTube Music's songs too
         except Exception as error:
             raise Problem(short_reason(log.last or reason(error)), "Download failed") from error
+        long_one = next((s for s in lengths if too_long(s)), None)
+        if long_one is not None:
+            raise TooLong(f"YouTube's copy {video_id} is {int(long_one) // 60} min long, longer than {MAX_S // 60} min")
         self.make_room()
         have = self.path(video_id)
         if not have:
@@ -288,16 +329,23 @@ class Library:
                         pass  # in use right now: it goes after a later download, nothing is lost meanwhile
 
 
-def load(path, rate=RATE):
-    """A song file as 16-bit stereo at rate, shape (2, samples); Problem when it can't be read."""
+def load(path, rate=RATE, most_s=MAX_S):
+    """A song file as 16-bit stereo at rate, shape (2, samples); Problem when it can't be read, TooLong (decoding
+    stopped there) when it's longer than most_s, whatever its length was said to be."""
     import av
+    most = most_s * rate
     try:
         with av.open(str(path)) as container:
             if not container.streams.audio:
                 raise Problem("the download has no sound in it", "Unreadable copy")
             resampler = av.AudioResampler(format="s16p", layout="stereo", rate=rate)
-            parts = [f.to_ndarray() for frame in container.decode(container.streams.audio[0])
-                     for f in resampler.resample(frame)]
+            parts, samples = [], 0
+            for frame in container.decode(container.streams.audio[0]):
+                for f in resampler.resample(frame):
+                    parts.append(f.to_ndarray())
+                    samples += parts[-1].shape[1]
+                if samples > most:
+                    raise TooLong(f"{Path(path).name} is longer than {most_s // 60} min")
             parts += [f.to_ndarray() for f in resampler.resample(None)]
     except (av.FFmpegError, OSError) as error:
         raise Problem(f"the download couldn't be read: {reason(error)}", "Unreadable copy") from error

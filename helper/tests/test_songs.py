@@ -232,3 +232,77 @@ if __name__ == "__main__":
 class KeepTests(unittest.TestCase):
     def test_up_to_a_gigabyte_of_copies_is_kept(self):
         self.assertEqual(songs.KEEP_BYTES, 1024 ** 3)
+
+
+class LengthTests(unittest.TestCase):
+    """Copies longer than MAX_S are skipped: in search results, at download and while decoding (a 10-hour upload
+    once filled the computer's memory)."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.root, True)
+
+    def test_too_long(self):
+        self.assertTrue(songs.too_long(songs.MAX_S + 1))
+        self.assertTrue(songs.too_long(36126.0))
+        for seconds in (songs.MAX_S, 240, None, "36126", True):
+            self.assertFalse(songs.too_long(seconds), seconds)
+
+    def test_search_results_longer_than_the_limit_go_last(self):
+        entries = [{"id": "ten-hours", "duration": 36126}, {"id": "a", "duration": 241}, {"id": "no-length"},
+                   {"id": "past-the-top", "duration": 200}]
+        with self.assertLogs("mor.filter", "INFO") as logged:
+            self.assertEqual(songs.candidate_ids(entries), ["a", "no-length", "ten-hours"])
+        self.assertIn("YouTube copy ten-hours tried last: 602 min long, longer than 15 min", logged.output[0])
+
+    def download(self, duration):
+        """fetch() with yt-dlp faked: it asks the match filter about a video of this length, and downloads it only
+        if the filter lets it."""
+        root = self.root
+
+        class FakeYDL:
+            def __init__(self, options):
+                self.options = options
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def download(self, urls):
+                if self.options["match_filter"]({"id": "abc", "duration": duration}, incomplete=False) is None:
+                    (root / "abc.webm").write_bytes(b"x")
+        with mock.patch("mor_helper.youtube.js_runtimes", return_value={"node": {}}), \
+                mock.patch("yt_dlp.YoutubeDL", FakeYDL):
+            return songs.Library(root).fetch("abc")
+
+    def test_a_video_longer_than_the_limit_isnt_downloaded(self):
+        with self.assertRaises(songs.TooLong) as caught:
+            self.download(36126)
+        self.assertEqual(str(caught.exception), "YouTube's copy abc is 602 min long, longer than 15 min")
+        self.assertEqual(caught.exception.short, "Only long videos")
+        self.assertEqual(list(self.root.glob("abc.*")), [])
+
+    def test_a_song_length_video_and_one_without_a_length_are_downloaded(self):
+        self.assertEqual(self.download(240).name, "abc.webm")
+        (self.root / "abc.webm").unlink()
+        self.assertEqual(self.download(None).name, "abc.webm")
+
+    def wav(self, seconds):
+        path = self.root / "song.wav"
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(songs.RATE)
+            w.writeframes(np.zeros((int(seconds * songs.RATE), 2), np.int16).tobytes())
+        return path
+
+    def test_decoding_stops_past_the_limit(self):
+        with self.assertRaises(songs.TooLong):
+            songs.load(self.wav(130), most_s=120)
+
+    def test_a_copy_within_the_limit_is_decoded_whole(self):
+        sound = songs.load(self.wav(3), most_s=120)
+        self.assertEqual(sound.shape, (2, 3 * songs.RATE))
+        self.assertEqual(sound.dtype, np.int16)

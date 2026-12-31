@@ -621,13 +621,16 @@ class Tracker:
             self.routine = True  # (asked on and on while it plays: those asks leave the spare request too)
             self._idle()
             return
-        compared, failed = False, None
+        compared, failed, too_long = False, None, None
         if self.told and not self.refused:
             self.on_problem(None)  # what was told of another song, or of the try before, is over (Shazam's refusal isn't)
         self.on_step("Finding a copy")
         for video_id in self._copies(song):
             try:
                 sound, reduced = self._copy(video_id)
+            except songs.TooLong as problem:
+                too_long = problem  # this copy never does (it costs one look at its length if it comes up again); another might
+                continue
             except songs.Problem as problem:
                 failed = problem  # this copy can't be had; another might
                 continue
@@ -664,6 +667,9 @@ class Tracker:
             self.on_problem(status.problem(failed.short, f"Couldn't get {song} from YouTube: {failed}"))
             self._try_again(song)
             return
+        elif too_long:
+            self.unusable[song.key] = status.problem(
+                too_long.short, f"YouTube has {song} only in videos longer than {songs.MAX_S // 60} min: {too_long}")
         elif any(key == song.key for key, _ in self.poor):  # (every copy it has was tried, none took it out)
             self.unusable[song.key] = status.problem(
                 "Song not removed", f"YouTube's copies of {song} don't match the version playing")

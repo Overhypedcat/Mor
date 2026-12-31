@@ -55,6 +55,9 @@ FrankerFaceZ.
   coming out and tries the next copy by itself, at once when the copy has plainly lost the song.
 - Sound effects Shazam names (applause, crowd noise) aren't songs: Mor leaves them in the sound and doesn't say it's
   removing them.
+- Copies longer than 15 minutes (hour-long loops and compilations) are never downloaded or loaded, so a song can't
+  fill the computer's memory. A song YouTube has only in such videos isn't removed; the player says "Only long
+  videos".
 - Switching channels doesn't use up Shazam's allowance: the first look on a new channel waits until the last ask is
   20 seconds old.
 - Twitch's player controls show what the filter is doing, next to Twitch's own buttons, in a few words as it happens:
